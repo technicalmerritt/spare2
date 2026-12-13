@@ -62,16 +62,12 @@ $Tips = @(
     'If someone rings out of the blue and asks for remote access, hang up. Then use "Is this a scam?".',
     'Restart your PC at least once a week. It keeps updates and speed sorted.'
 )
-# Technician PIN as a salted PBKDF2 hash (never the PIN itself). PLACEHOLDER for 0000.
-# Before the first member is invited, run tools\Set-BackedPin.ps1 and paste its one line here.
-$PinConfig = '{"algorithm":"PBKDF2-SHA256","iterations":200000,"salt":"QmFja2VkLVBJTi12Mi0xMw==","hash":"1rG54cPikzcYXWRKQS0OTst5cvwbvafoj75nG+81VUo=","placeholder":true}'
 
 $DataDir     = 'C:\ProgramData\TechnicalMerritt\Backed'
 $RequestDir  = Join-Path $DataDir 'requests'
 $SentDir     = Join-Path $RequestDir 'sent'
 $StatusFile  = Join-Path $DataDir 'status.ini'
 $HistoryFile = Join-Path $DataDir 'history.txt'
-$PinFile     = Join-Path $DataDir 'pin.json'
 $TrayScript  = Join-Path $DataDir 'BackedTray.ps1'       # v2: required file, delivered like the old exe
 $InstallDir  = Join-Path $env:ProgramFiles 'Technical Merritt\Backed'
 $OldExe      = Join-Path $InstallDir 'BackedTray.exe'    # v1 tray, removed once v2 is running
@@ -82,7 +78,7 @@ $TaskName    = 'Backed by Technical Merritt - tray'
 foreach ($d in @($DataDir, $RequestDir, $SentDir, $InstallDir)) {
     if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
 }
-# v2: members can read this folder but not change the status, the PIN or the tray script
+# v2: members can read this folder but not change the status or the tray script
 & icacls.exe $DataDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /C /Q 2>$null | Out-Null
 # Signed-in users may drop requests in, but not change anything else
 & icacls.exe $RequestDir /grant '*S-1-5-32-545:(OI)(CI)(M)' /T /C /Q 2>$null | Out-Null
@@ -94,12 +90,6 @@ function Clean([string]$s) {
     if (-not $s) { return '' }
     $s = $s -replace '\{\{.*?\}\}', ''         # unfilled platform variable
     return (($s -replace '[\r\n|]+', ' ').Trim())
-}
-
-# ---- v2: technician PIN file --------------------------------------------------------
-if ($PinConfig -and (-not (Test-Path $PinFile) -or [IO.File]::ReadAllText($PinFile) -ne $PinConfig)) {
-    [IO.File]::WriteAllText($PinFile, $PinConfig, (New-Object System.Text.UTF8Encoding($false)))
-    & icacls.exe $PinFile /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' '*S-1-5-32-545:R' /C /Q 2>$null | Out-Null
 }
 
 # ---- 1. Install / start the tray app -------------------------------------------------
@@ -313,80 +303,6 @@ if ($msg) {
 $tierText = Clean $Tier
 if ($tierText -match '^\d+$') { $tierText = '' }   # an option ID rather than its name
 
-# ---- v2: technician detail (drive, crashes, network, antivirus). Read-only. -----------
-$StopNames = @{
-    '0x0000000A' = 'IRQL_NOT_LESS_OR_EQUAL'; '0x000000D1' = 'DRIVER_IRQL_NOT_LESS_OR_EQUAL'
-    '0x0000001E' = 'KMODE_EXCEPTION_NOT_HANDLED'; '0x0000003B' = 'SYSTEM_SERVICE_EXCEPTION'
-    '0x00000050' = 'PAGE_FAULT_IN_NONPAGED_AREA'; '0x0000007E' = 'SYSTEM_THREAD_EXCEPTION_NOT_HANDLED'
-    '0x0000001A' = 'MEMORY_MANAGEMENT'; '0x00000024' = 'NTFS_FILE_SYSTEM'
-    '0x0000007A' = 'KERNEL_DATA_INPAGE_ERROR'; '0x00000077' = 'KERNEL_STACK_INPAGE_ERROR'
-    '0x0000007B' = 'INACCESSIBLE_BOOT_DEVICE'; '0x000000ED' = 'UNMOUNTABLE_BOOT_VOLUME'
-    '0x000000F4' = 'CRITICAL_OBJECT_TERMINATION'; '0x000000EF' = 'CRITICAL_PROCESS_DIED'
-    '0x0000009F' = 'DRIVER_POWER_STATE_FAILURE'; '0x00000133' = 'DPC_WATCHDOG_VIOLATION'
-    '0x00000124' = 'WHEA_UNCORRECTABLE_ERROR'; '0x000000C2' = 'BAD_POOL_CALLER'
-    '0x00000019' = 'BAD_POOL_HEADER'; '0x000000C5' = 'DRIVER_CORRUPTED_EXPOOL'
-    '0x000000BE' = 'ATTEMPTED_WRITE_TO_READONLY_MEMORY'; '0x000000FC' = 'ATTEMPTED_EXECUTE_OF_NOEXECUTE_MEMORY'
-    '0x00000139' = 'KERNEL_SECURITY_CHECK_FAILURE'; '0x0000004A' = 'IRQL_GT_ZERO_AT_SYSTEM_SERVICE'
-}
-$tech = New-Object System.Collections.Generic.List[string]
-function Add-Tech([string]$state, [string]$label, [string]$detail) { $tech.Add(('{0}|{1}|{2}' -f $state, $label, (Clean $detail))) }
-
-# Drive: health, wear and temperature of each physical disk
-foreach ($disk in @(Get-PhysicalDisk -ErrorAction SilentlyContinue)) {
-    $rel = $null
-    try { $rel = $disk | Get-StorageReliabilityCounter -ErrorAction Stop } catch { }
-    $wear = if ($rel -and $null -ne $rel.Wear) { "$($rel.Wear)% worn" } else { 'wear not reported' }
-    $temp = if ($rel -and $null -ne $rel.Temperature) { "$($rel.Temperature) C" } else { 'temperature not reported' }
-    $st = switch ("$($disk.HealthStatus)") {
-        'Healthy'   { if ($rel -and $rel.Wear -ge 80) { 'alert' } elseif ($rel -and $rel.Wear -ge 60) { 'warn' } else { 'ok' } }
-        'Warning'   { 'warn' }
-        'Unhealthy' { 'alert' }
-        default     { 'info' }
-    }
-    Add-Tech $st "Drive: $($disk.FriendlyName)" "$($disk.HealthStatus), $wear, $temp"
-}
-
-# Crashes (last 30 days): stop code decoded from the event text, and unexpected restarts
-$since = (Get-Date).AddDays(-30)
-$bugchecks  = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = 1001; StartTime = $since } -ErrorAction SilentlyContinue)
-$unexpected = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41; StartTime = $since } -ErrorAction SilentlyContinue)
-$lastCode = ''
-if ($bugchecks.Count -gt 0) {
-    $newest = $bugchecks | Sort-Object TimeCreated -Descending | Select-Object -First 1
-    if ("$($newest.Message)" -match '0x([0-9a-fA-F]{1,8})') {
-        $code = '0x{0:X8}' -f [Convert]::ToUInt32($Matches[1], 16)
-        $name = if ($StopNames.ContainsKey($code)) { $StopNames[$code] } else { 'not in the list' }
-        $lastCode = "last $code $name on $($newest.TimeCreated.ToString('d MMM yyyy'))"
-    } else { $lastCode = "last on $($newest.TimeCreated.ToString('d MMM yyyy'))" }
-}
-$cst = if ($bugchecks.Count -ge 3) { 'alert' } elseif ($bugchecks.Count -ge 1) { 'warn' } else { 'ok' }
-$crashDetail = if ($bugchecks.Count -eq 0) { 'No blue screens in the last 30 days' } else { "$($bugchecks.Count) blue screen(s) in 30 days, $lastCode" }
-if ($unexpected.Count -gt 0) { $crashDetail += "; $($unexpected.Count) unexpected restart(s)" }
-Add-Tech $cst 'Crashes' $crashDetail
-
-# Network: default gateway, router reachable, names resolve
-$gw = (Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1).NextHop
-$gwOk  = [bool]($gw -and (Test-Connection -ComputerName $gw -Count 1 -Quiet -ErrorAction SilentlyContinue))
-$dnsOk = [bool](Resolve-DnsName -Name 'www.microsoft.com' -Type A -DnsOnly -ErrorAction SilentlyContinue)
-if (-not $gw)       { Add-Tech 'alert' 'Network' 'No network connection (no default gateway)' }
-elseif (-not $gwOk) { Add-Tech 'warn'  'Network' 'Cannot reach the router' }
-elseif (-not $dnsOk){ Add-Tech 'warn'  'Network' 'Router reached, but website names do not resolve (DNS)' }
-else                { Add-Tech 'ok'    'Network' 'Router and internet names reachable' }
-$hostsLines = @(Get-Content "$env:SystemRoot\System32\drivers\etc\hosts" -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*[^#\s]' })
-if ($hostsLines.Count -gt 2) { Add-Tech 'warn' 'Hosts file' "$($hostsLines.Count) custom entries (check for tampering)" }
-
-# Antivirus: active product (SecurityCenter2 productState bit 0x1000 = active, as in TM Toolset)
-$avs = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction SilentlyContinue)
-if ($avs.Count -eq 0) { Add-Tech 'alert' 'Antivirus' 'No antivirus reported to Windows' }
-else {
-    $parts = foreach ($a in $avs) {
-        $active = (([int]$a.productState) -band 0x1000) -ne 0
-        "$($a.displayName) (" + $(if ($active) { 'active' } else { 'inactive' }) + ')'
-    }
-    $anyActive = @($avs | Where-Object { (([int]$_.productState) -band 0x1000) -ne 0 }).Count -gt 0
-    Add-Tech $(if ($anyActive) { 'ok' } else { 'alert' }) 'Antivirus' ($parts -join ', ')
-}
-
 # ---- Write status.ini as UTF-16 with BOM (the live format) ---------------------------
 $lines = @(
     '[plan]'
@@ -428,7 +344,7 @@ $lines += "id=$nId"
 $lines += 'kind=restart'
 $lines += "title=$nTitle"
 $lines += "text=$nText"
-# v2 sections: tips, before-you-ring and the technician detail
+# v2 sections: tips and before-you-ring
 $lines += '[tips]'
 for ($i = 0; $i -lt $Tips.Count; $i++) { $lines += "tip$($i + 1)=$(Clean $Tips[$i])" }
 $lines += '[beforering]'
@@ -436,9 +352,6 @@ for ($i = 0; $i -lt $BeforeRing.Count; $i++) {
     $text = $BeforeRing[$i].Replace('{Tier}', $(if ($tierText) { $tierText } else { 'your membership' })).Replace('{Devices}', (Clean $Devices))
     $lines += "line$($i + 1)=$(Clean $text)"
 }
-$lines += '[technician]'
-$lines += "count=$($tech.Count)"
-for ($i = 0; $i -lt $tech.Count; $i++) { $lines += "item$($i + 1)=$($tech[$i])" }
 
 # UTF-16 with BOM so the tray reads accents and symbols correctly
 $tmp = "$StatusFile.tmp"
@@ -455,4 +368,4 @@ Get-ChildItem $SentDir -File -ErrorAction SilentlyContinue |
     Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-60) } |
     Remove-Item -Force -ErrorAction SilentlyContinue
 
-Write-Output ("Tray status: {0}, {1} checks, {2} technician line(s), {3} request(s) turned into tickets." -f $overall, $checks.Count, $tech.Count, $requests.Count)
+Write-Output ("Tray status: {0}, {1} checks, {2} request(s) turned into tickets." -f $overall, $checks.Count, $requests.Count)

@@ -1,6 +1,6 @@
 # Logic tests for BackedTray.ps1 and script 08 (live-format version).
 #
-# Part A loads the real tray functions (status reader, request writer, PIN check) and checks
+# Part A loads the real tray functions (status reader, request writer) and checks
 # them, plus source-level checks (font, colours, names in the XAML).
 # Part B runs the real script 08 in a child PowerShell with stubs for the Syncro module and
 # the Windows-only cmdlets. It writes real status.ini and request files, then the tray's own
@@ -37,11 +37,10 @@ $s08Text  = [IO.File]::ReadAllText($s08, [Text.Encoding]::UTF8)
 $Sym = @{ Tick = [string][char]0x2713; Cross = [string][char]0x2715; Bang = '!'; Info = 'i'
           Chevron = [string][char]0x203A; Dash = [string][char]0x2013; Dot = [string][char]0x2022 }
 $StatusFile = Join-Path $tmp 'status.ini'
-$PinFile    = Join-Path $tmp 'pin.json'
 $RequestDir = Join-Path $tmp 'requests'
-# Load the status, request and PIN functions from the real tray file (not copies).
+# Load the status, request functions from the real tray file (not copies).
 $a = $trayText.IndexOf('# ---- Status file'); $b = $trayText.IndexOf('# ---- Window layout')
-if ($a -lt 0 -or $b -le $a) { throw 'Could not find the status/request/PIN section in BackedTray.ps1' }
+if ($a -lt 0 -or $b -le $a) { throw 'Could not find the status and request section in BackedTray.ps1' }
 Invoke-Expression $trayText.Substring($a, $b - $a)
 
 # --- status.ini in the live format (UTF-16 with BOM, as script 08 writes it)
@@ -79,9 +78,6 @@ text=
 tip1=Hang up on remote-access calls.
 [beforering]
 line1=Opening hours: Monday to Friday 9am to 5pm.
-[technician]
-count=1
-item1=alert|Drive: NVMe Test SSD|Healthy, 85% worn, 41 C
 '@
 [IO.File]::WriteAllText($StatusFile, $ini, $Unicode)
 $st = Read-Status
@@ -92,7 +88,6 @@ Check 'reader: overall warn' ((Get-Overall $st) -eq 'warn')
 Check 'reader: checks parse as state|title|detail' ((Get-Checks $st).Count -eq 2 -and (Get-Checks $st)[0].Title -eq 'Backups' -and (Get-Checks $st)[0].State -eq 'warn')
 Check 'reader: apostrophe kept in detail' ((Get-Checks $st)[0].Text -match "aren't")
 Check 'reader: history numbered, newest first' ((Get-Numbered $st 'history' 'h')[0] -match '^13 Dec')
-Check 'reader: technician item parsed' ((Get-Numbered $st 'technician' 'item').Count -eq 1)
 Check 'reader: message id and text' ((Get-Val $st 'message' 'id') -eq 'ab12cd34ef56' -and (Get-Val $st 'message' 'text') -match 'closed on Monday')
 Check 'reader: empty nudge id means no banner' ((Get-Val $st 'nudge' 'id') -eq '')
 Check 'reader: tips and before-you-ring read' ((Get-Numbered $st 'tips' 'tip').Count -eq 1 -and (Get-Numbered $st 'beforering' 'line').Count -eq 1)
@@ -119,21 +114,15 @@ Check 'request: non-urgent says Urgent: no' ([IO.File]::ReadAllText($scam[0].Ful
 Check 'request: script 08 reads urgent flag the same way' ((([IO.File]::ReadAllText($files[0].FullName)) -match '(?m)^Urgent: yes'))
 Check 'request: script 08 scam test matches file name' ($scam[0].Name -like 'scam-*')
 
-# --- technician PIN: the placeholder hash in script 08 must verify 0000 and refuse others
-$pinLine = ($s08Text -split "`r?`n" | Where-Object { $_ -match "^\`$PinConfig = '" } | Select-Object -First 1)
-Check 'pin: PinConfig line found in script 08' ([bool]$pinLine)
-$pinJson = $pinLine.Substring($pinLine.IndexOf("'") + 1).TrimEnd("'")
-[IO.File]::WriteAllText($PinFile, $pinJson, $Utf8NoBom)
-Check 'pin: 0000 accepted' (Test-Pin '0000')
-Check 'pin: 1234 refused' (-not (Test-Pin '1234'))
-Check 'pin: placeholder flag set' (Test-PinPlaceholder)
-Check 'pin: pin.json holds no plain PIN field' ($pinJson -notmatch '"pin"\s*:' -and ($pinJson | ConvertFrom-Json).PSObject.Properties.Name -notcontains 'pin')
+# --- no PIN and no technician mode: the tray has neither, and script 08 writes no pin file
+Check 'no pin: tray has no PIN code or PIN file' ($trayText -notmatch 'Test-Pin|pin\.json|PasswordBox')
+Check 'no pin: script 08 has no PinConfig' ($s08Text -notmatch 'PinConfig|pin\.json')
+Check 'no technician: tray has no technician panel or script buttons' ($trayText -notmatch 'PanelTech|PanelPin|BtnRunScript|BtnToolset|BtnPortal|TechRows')
+Check 'no technician: script 08 has no technician section' ($s08Text -notmatch '\[technician\]|Add-Tech')
 
 # --- source-level checks on the tray
 Check 'font: Segoe UI set on the window' ($trayText -match 'FontFamily="Segoe UI"')
 Check 'font: DM Sans not referenced' ($trayText -notmatch 'DM Sans')
-Check 'colour: PIN placeholder warning uses amber #B45309' ($trayText -match "Set-Msg 'TxtTechMsg' 'The PIN is still the placeholder 0000[^']*' '#B45309'")
-Check 'colour: amber is not the green used for OK messages on that line' ($trayText -notmatch "'The PIN is still the placeholder[^\n]*#1E5E2E")
 Check 'start: one WPF Application created' (([regex]::Matches($trayText, 'New-Object Windows\.Application')).Count -eq 1)
 Check 'start: -Help switch declared' ($trayText -match 'param\(\[switch\]\$Preview, \[switch\]\$Help\)')
 Check 'start: a second -Help launch gets its own window, other launches exit' ($trayText -match 'if \(-not \$Help\) \{ exit \}')
@@ -284,12 +273,15 @@ Check 'run08: message id and text' ((Get-Val $r 'message' 'id') -match '^[0-9A-F
 Check 'run08: nudge banner shown while the PC has not restarted' ((Get-Val $r 'nudge' 'id') -eq 'n1' -and (Get-Val $r 'nudge' 'text') -match 'restart')
 Check 'run08: tips written' ((Get-Numbered $r 'tips' 'tip').Count -eq 2)
 Check 'run08: before-you-ring fills in tier and devices' ((Get-Val $r 'beforering' 'line2') -eq 'Your membership: Backed Complete. It covers 4 PCs.')
-Check 'run08: technician detail has four rows' ((Get-Numbered $r 'technician' 'item').Count -eq 4)
-$tech = Get-Numbered $r 'technician' 'item'
-Check 'run08: drive row shows wear and temperature' (@($tech | Where-Object { $_ -match '^alert\|Drive: NVMe Test SSD\|Healthy, 85% worn, 41 C$' }).Count -eq 1) ($tech -join ' / ')
-Check 'run08: crashes row decodes the stop code' (@($tech | Where-Object { $_ -match 'Crashes\|1 blue screen.*0x0000003B SYSTEM_SERVICE_EXCEPTION.*1 unexpected restart' }).Count -eq 1) ($tech -join ' / ')
-Check 'run08: network row ok when router and names answer' (@($tech | Where-Object { $_ -match '^ok\|Network\|' }).Count -eq 1)
-Check 'run08: antivirus row ok when one product is active' (@($tech | Where-Object { $_ -match '^ok\|Antivirus\|Microsoft Defender \(active\), Old AV \(inactive\)' }).Count -eq 1) ($tech -join ' / ')
+Check 'run08: status has no technician section' (-not $r.Contains('technician'))
+Check 'run08: no pin file written' (-not (Test-Path (Join-Path $main.Data 'pin.json')))
+# script 13 (on-demand technician checks, run from Syncro): parses, and only reads
+$s13 = [IO.File]::ReadAllText((Join-Path $here 'syncro\13-technician-checks.ps1'), [Text.Encoding]::UTF8)
+$e13 = $null; $t13 = $null
+[void][System.Management.Automation.Language.Parser]::ParseInput($s13, [ref]$t13, [ref]$e13)
+Check 'script 13: parses with no errors' ($e13.Count -eq 0) ("errors: " + $e13.Count)
+Check 'script 13: changes nothing (no Syncro calls, no writes)' ($s13 -notmatch 'Create-Syncro|Set-Asset|Upload-File|Rmm-Alert|Remove-Item|Move-Item|WriteAll|Set-Content|Add-Content|Out-File')
+Check 'script 13: ASCII only' (-not ([regex]::IsMatch($s13, '[^\x00-\x7F]')))
 Check 'run08: history lists the three requests, newest first' ((Get-Numbered $r 'history' 'h').Count -eq 3)
 $hist = Get-Numbered $r 'history' 'h'
 Check 'run08: newest history line is the failed help request, with no ticket' ($hist[0] -match '\|help\|\|FAILTEST please check the backup$')

@@ -21,9 +21,9 @@ Syncro warns that this can break scheduled runs. Add new variables only.
 | `Renewal` | `customer_custom_field_backed_renewal` | Renewal date |
 | `Devices` | `customer_custom_field_devices_covered` | Devices covered |
 | `MemberName` | `customer_business_name_or_customer_full_name` | Member name, ticket subjects |
-| `PortalLink` | `customer_custom_field_portal_link` | "Open the member portal" |
+| `PortalLink` | `customer_custom_field_portal_link` | Stored in the status file; not shown in the tray yet |
 
-Nothing else is a platform variable. The tray, the PIN and the shop details are set in the script
+Nothing else is a platform variable. The tray and the shop details are set in the script
 itself, not in Syncro.
 
 ## Optional new field

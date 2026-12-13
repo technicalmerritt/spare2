@@ -7,10 +7,8 @@ before it goes into a test run.
 ## Script 08 (reworked, in this repo)
 
 - Keeps the live status.ini format, request-file handling and 15 variables.
-- Adds `[tips]`, `[beforering]` and `[technician]` sections (the tray ignores anything it does not know).
-- Adds the technician checks: drive (`Get-PhysicalDisk`, `Get-StorageReliabilityCounter`), crashes
-  (Event IDs 1001 and 41 over 30 days, stop code decoded), network (default route, router ping,
-  name lookup, hosts file) and antivirus (SecurityCenter2, active bit 0x1000).
+- Adds `[tips]` and `[beforering]` sections. No PIN and no technician section: the technician checks moved to script 13.
+- The technician checks (drive, crashes, network, antivirus) moved to script 13, which is run on demand from Syncro. Script 08 does not write them to the member's status.
 - Backups rule widened: "not backed up", "not being backed up" or "signed in, but" now warn. The old
   rule only matched "NOT backed up", which the screenshot wording did not.
 - Security updates rule accepts "N days ago" with or without brackets.

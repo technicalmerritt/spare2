@@ -4,7 +4,7 @@
 #
 # It reads status.ini (written by script 08, UTF-16 with BOM) and writes help requests as
 # UTF-8 .txt files in requests\, which script 08 turns into Syncro tickets. The tray never
-# holds a Syncro key.
+# holds a Syncro key, and it has no technician mode: technician work is done from Syncro.
 #
 # Font: Segoe UI throughout (ships with Windows 10 and 11). No font file is needed.
 # ASCII ONLY: symbols are written as [char] codes, because Windows PowerShell 5.1 reads a
@@ -26,7 +26,6 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
 
 $DataDir    = 'C:\ProgramData\TechnicalMerritt\Backed'
 $StatusFile = Join-Path $DataDir 'status.ini'
-$PinFile    = Join-Path $DataDir 'pin.json'
 $RequestDir = Join-Path $DataDir 'requests'
 $Utf8NoBom  = New-Object System.Text.UTF8Encoding $false
 
@@ -157,28 +156,8 @@ function Send-Request {
     return $ref.ToUpper()
 }
 
-# ---- Technician PIN -----------------------------------------------------------------
-# pin.json holds a salted PBKDF2 hash only. Script 08 writes it and sets its ACL.
-function Test-Pin {
-    param([string]$Pin)
-    if (-not (Test-Path -LiteralPath $PinFile)) { return $false }
-    try { $p = [IO.File]::ReadAllText($PinFile, [Text.Encoding]::UTF8) | ConvertFrom-Json } catch { return $false }
-    if ($p.algorithm -ne 'PBKDF2-SHA256') { return $false }
-    $salt = [Convert]::FromBase64String($p.salt)
-    $want = [Convert]::FromBase64String($p.hash)
-    $kdf  = New-Object System.Security.Cryptography.Rfc2898DeriveBytes($Pin, $salt, [int]$p.iterations, [System.Security.Cryptography.HashAlgorithmName]::SHA256)
-    $got  = $kdf.GetBytes($want.Length)
-    $diff = 0
-    for ($i = 0; $i -lt $want.Length; $i++) { $diff = $diff -bor ($want[$i] -bxor $got[$i]) }
-    return ($diff -eq 0)
-}
-function Test-PinPlaceholder {
-    if (-not (Test-Path -LiteralPath $PinFile)) { return $false }
-    try { $p = [IO.File]::ReadAllText($PinFile, [Text.Encoding]::UTF8) | ConvertFrom-Json; return ($p.placeholder -eq $true) } catch { return $false }
-}
-
 # ---- Window layout ------------------------------------------------------------------
-# Segoe UI throughout. Look approved from backed-v2/mockups/panel-1 to panel-8.
+# Segoe UI throughout. Look approved from backed-v2/mockups/panel-1 to panel-6.
 $Xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -287,34 +266,6 @@ $Xaml = @'
         <TextBlock Text="My requests" FontSize="18" FontWeight="SemiBold" Foreground="#193661"/>
         <StackPanel x:Name="RequestsHost" Margin="0,8,0,0"/>
       </StackPanel>
-
-      <!-- Technician PIN -->
-      <StackPanel x:Name="PanelPin" Margin="20,14" Visibility="Collapsed">
-        <TextBlock Text="Technician mode" FontSize="18" FontWeight="SemiBold" Foreground="#193661"/>
-        <TextBlock Text="Enter the technician PIN to continue. Members do not need this." TextWrapping="Wrap" Margin="0,6,0,0"/>
-        <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
-          <PasswordBox x:Name="TxtPin" Width="160" MaxLength="12" Padding="6"/>
-          <Button x:Name="BtnUnlock" Content="Unlock" Padding="16,6" Margin="10,0,0,0" Background="White" BorderBrush="#2B6CB0" FontWeight="SemiBold"/>
-        </StackPanel>
-        <TextBlock x:Name="TxtPinMsg" Text="" Foreground="#B42318" Margin="0,10,0,0" TextWrapping="Wrap"/>
-      </StackPanel>
-
-      <!-- Technician panel -->
-      <StackPanel x:Name="PanelTech" Margin="20,14" Visibility="Collapsed">
-        <TextBlock Text="Technician panel" FontSize="18" FontWeight="SemiBold" Foreground="#193661"/>
-        <TextBlock Text="Detail behind each check. Members never see this panel." Foreground="#4A5568" Margin="0,4,0,8"/>
-        <StackPanel x:Name="TechRows"/>
-        <TextBlock Text="Run a Backed script now" FontWeight="SemiBold" Margin="0,14,0,4"/>
-        <DockPanel>
-          <Button x:Name="BtnRunScript" DockPanel.Dock="Right" Content="Run this script now" Padding="12,5" Background="White" BorderBrush="#2B6CB0"/>
-          <ComboBox x:Name="CmbScript" SelectedIndex="0" Padding="6,4"/>
-        </DockPanel>
-        <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
-          <Button x:Name="BtnPortal" Content="Open the member portal" Padding="12,6" Background="White" BorderBrush="#CBD5E0"/>
-          <Button x:Name="BtnToolset" Content="Launch TM Toolset" Padding="12,6" Margin="10,0,0,0" Background="White" BorderBrush="#CBD5E0"/>
-        </StackPanel>
-        <TextBlock x:Name="TxtTechMsg" Text="" Foreground="#1E5E2E" Margin="0,10,0,0" TextWrapping="Wrap"/>
-      </StackPanel>
     </Grid>
   </DockPanel>
 </Window>
@@ -329,30 +280,19 @@ $Brush = { param([string]$hex) return (New-Object Windows.Media.SolidColorBrush 
 $script:Panel        = 'home'
 $script:S            = [ordered]@{}
 $script:Overall      = 'unknown'
-$script:Failures     = 0
-$script:LockedUntil  = [datetime]::MinValue
-$script:LastTechAction = Get-Date
-$script:Prefill      = ''
 $script:HelpKind     = 'help'
 $script:HelpOnly     = $false     # true when a -Help launch found the tray already running
 
 function Show-Panel {
     param([string]$Name)
     $script:Panel = $Name
-    foreach ($p in 'Home', 'Before', 'Help', 'Requests', 'Pin', 'Tech') {
+    foreach ($p in 'Home', 'Before', 'Help', 'Requests') {
         (G "Panel$p").Visibility = if ($p.ToLower() -eq $Name) { 'Visible' } else { 'Collapsed' }
     }
     $isHome = ($Name -eq 'home')
     (G 'FooterHome').Visibility     = if ($isHome) { 'Visible' } else { 'Collapsed' }
     (G 'FooterHomeLeft').Visibility = if ($isHome) { 'Visible' } else { 'Collapsed' }
     (G 'BtnBack').Visibility        = if ($isHome) { 'Collapsed' } else { 'Visible' }
-}
-
-function Reset-Gates {
-    $script:Failures = 0
-    $script:LockedUntil = [datetime]::MinValue
-    (G 'TxtPin').Password = ''
-    (G 'TxtPinMsg').Text = ''
 }
 
 function Set-Msg {
@@ -534,31 +474,13 @@ function Update-Requests {
     }
 }
 
-function Update-Tech {
-    $box = G 'TechRows'
-    $box.Children.Clear()
-    $items = Get-Numbered $script:S 'technician' 'item'
-    if ($items.Count -eq 0) {
-        $tb = New-Object Windows.Controls.TextBlock
-        $tb.Text = 'Technician detail is not available yet. Script 08 adds it at its next run.'
-        $tb.TextWrapping = 'Wrap'; [void]$box.Children.Add($tb); return
-    }
-    foreach ($v in $items) {
-        $p = $v -split '\|', 3
-        if ($p.Count -lt 3) { continue }
-        [void]$box.Children.Add((New-Row ([pscustomobject]@{ State = $p[0]; Title = $p[1]; Text = $p[2] })))
-    }
-}
-
 function Load-Status {
     $script:S = Read-Status
     Update-Home
     Update-Before
-    Update-Tech
 }
 
 function Show-Home {
-    Reset-Gates
     Load-Status
     Show-Panel 'home'
     $Win.Show()
@@ -626,82 +548,8 @@ function Get-Urgency {
     Set-Msg 'TxtNote' 'Sent. John will see it in Syncro.' '#1E5E2E'
 })
 (G 'BtnMyRequests').Add_Click({ Update-Requests; Show-Panel 'requests' })
-(G 'BtnBack').Add_Click({
-    if ($script:Panel -eq 'tech' -or $script:Panel -eq 'pin') { Reset-Gates }
-    Show-Panel 'home'
-})
+(G 'BtnBack').Add_Click({ Show-Panel 'home' })
 (G 'BtnClose').Add_Click({ if ($script:HelpOnly) { $Win.Close() } else { $Win.Hide() } })
-
-# ---- Technician mode ----------------------------------------------------------------
-# The lockout counter is held in memory, so restarting the tray clears it. That is fine for
-# a bench gate: admin actions are checked again by script 08 on System.
-(G 'BtnUnlock').Add_Click({
-    if ((Get-Date) -lt $script:LockedUntil) {
-        (G 'TxtPinMsg').Text = 'Locked for a few minutes after too many wrong PINs. Try again later.'
-        return
-    }
-    $pin = (G 'TxtPin').Password
-    if (Test-Pin $pin) {
-        $script:Failures = 0
-        (G 'TxtPin').Password = ''
-        (G 'TxtPinMsg').Text = ''
-        $script:LastTechAction = Get-Date
-        Update-Tech
-        if (Test-PinPlaceholder) {
-            # Amber, not green: this must not be missed before launch
-            Set-Msg 'TxtTechMsg' 'The PIN is still the placeholder 0000. Change it in script 08 before launch.' '#B45309'
-        } else {
-            (G 'TxtTechMsg').Text = ''
-        }
-        Show-Panel 'tech'
-    } else {
-        $script:Failures++
-        if ($script:Failures -ge 5) {
-            $script:LockedUntil = (Get-Date).AddMinutes(10)
-            $script:Failures = 0
-            (G 'TxtPinMsg').Text = 'Too many wrong PINs. Locked for 10 minutes.'
-        } else {
-            (G 'TxtPinMsg').Text = "That PIN is not right. $(5 - $script:Failures) tries left."
-        }
-        (G 'TxtPin').Password = ''
-    }
-})
-
-(G 'BtnRunScript').Add_Click({
-    $script:LastTechAction = Get-Date
-    $num = ([string](G 'CmbScript').SelectedItem.Content -split ' ')[0]
-    Send-Request -Kind 'help' -Text "Please run Backed script $num on this PC now (asked from the technician panel)." | Out-Null
-    Set-Msg 'TxtTechMsg' "Sent. A ticket is raised so John can run script $num from Syncro." '#1E5E2E'
-})
-
-(G 'BtnPortal').Add_Click({
-    $script:LastTechAction = Get-Date
-    $url = Get-Val $script:S 'plan' 'portal' ''
-    if ($url -match '^https://') {
-        Start-Process $url
-        Set-Msg 'TxtTechMsg' 'Opened the member portal.' '#1E5E2E'
-    } else {
-        Set-Msg 'TxtTechMsg' 'No portal link for this customer yet.' '#B45309'
-    }
-})
-
-(G 'BtnToolset').Add_Click({
-    $script:LastTechAction = Get-Date
-    $found = $null
-    foreach ($d in (Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=2' -ErrorAction SilentlyContinue)) {
-        foreach ($rel in @('TM Toolset.exe', 'TM Toolset\TM Toolset.exe')) {
-            $p = Join-Path $d.DeviceID $rel
-            if (Test-Path -LiteralPath $p) { $found = $p; break }
-        }
-        if ($found) { break }
-    }
-    if ($found) {
-        Start-Process $found
-        Set-Msg 'TxtTechMsg' 'Started TM Toolset from the USB stick.' '#1E5E2E'
-    } else {
-        Set-Msg 'TxtTechMsg' 'TM Toolset is not on a USB stick plugged into this PC. Downloading it is not built yet.' '#B45309'
-    }
-})
 
 # ---- Tray icon ----------------------------------------------------------------------
 Add-Type -Namespace TMNative -Name Icons -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool DestroyIcon(System.IntPtr hIcon);'
@@ -734,17 +582,6 @@ $Win.Add_Closing({
 })
 
 $app.ShutdownMode = 'OnExplicitShutdown'
-
-# Script picker: the twelve Backed scripts
-$scriptNames = @('01 Scam tripwire', '02 Battery health', '03 Backup check', '04 Monthly tidy-up',
-    '05 Health snapshot', '06 BitLocker key backup', '07 Account record', '08 Tray status and help requests',
-    '09 Monthly report', '10 App updates (winget)', '11 Restart reminder', '12 Weekly checks')
-foreach ($name in $scriptNames) {
-    $item = New-Object Windows.Controls.ComboBoxItem
-    $item.Content = $name
-    [void](G 'CmbScript').Items.Add($item)
-}
-(G 'CmbScript').SelectedIndex = 0
 
 Load-Status
 Show-Panel 'home'
@@ -785,18 +622,10 @@ $miQuit.Add_Click({ $ni.Visible = $false; $app.Shutdown() })
 $ni.Add_MouseClick({
     param($s, $e)
     if ($e.Button -eq [Windows.Forms.MouseButtons]::Left) { Show-Home; return }
-    if ($e.Button -eq [Windows.Forms.MouseButtons]::Right) {
-        if ([Windows.Forms.Control]::ModifierKeys -band [Windows.Forms.Keys]::Shift) {
-            # Hidden entry: Shift + right-click opens the technician PIN
-            Show-Panel 'pin'
-            $Win.Show(); $Win.Activate()
-        } else {
-            $menu.Show([Windows.Forms.Cursor]::Position)
-        }
-    }
+    if ($e.Button -eq [Windows.Forms.MouseButtons]::Right) { $menu.Show([Windows.Forms.Cursor]::Position) }
 })
 
-# Every minute: re-read status.ini and the icon colour. Lock the technician panel after 10 minutes unused.
+# Every minute: re-read status.ini and the icon colour.
 $timer = New-Object Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromSeconds(60)
 $timer.Add_Tick({
@@ -804,10 +633,6 @@ $timer.Add_Tick({
     Load-Status
     $ni.Icon = New-TrayIcon (Get-DotColour $script:Overall)
     if ($old) { $old.Dispose() }
-    if (($script:Panel -eq 'tech' -or $script:Panel -eq 'pin') -and ((Get-Date) - $script:LastTechAction).TotalMinutes -ge 10) {
-        Reset-Gates
-        Show-Panel 'home'
-    }
 })
 $timer.Start()
 
