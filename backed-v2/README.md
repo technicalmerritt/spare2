@@ -40,15 +40,17 @@ No Syncro API key is used on the member's PC. Script 08 uses only the Syncro mod
 - The tray stores **only a salted PBKDF2-SHA256 hash** (200,000 iterations), never the PIN.
 - Script 08 ships with a **placeholder hash for `0000`**. The technician panel shows
   "The PIN is still the placeholder 0000" in amber until it is changed.
-- To change it, on John's PC run:
+- To change it, open PowerShell in the `backed-v2` folder and run:
 
   ```powershell
-  .\tools\Set-BackedPin.ps1
+  powershell -ExecutionPolicy Bypass -File .\tools\Set-BackedPin.ps1
   ```
 
-  It asks for the new PIN twice (4 to 12 digits, not 0000, 1234 or 1111), and prints one line
-  starting `$PinConfig = `. Paste that line over the existing `$PinConfig` line in script 08 and
-  save it. Script 08 then writes `pin.json` on each PC.
+  It asks for the new PIN twice (4 to 12 digits, not 0000, 1234 or 1111). It then rewrites the
+  `$PinConfig` line in `syncro\08-tray-status-and-help.ps1` in this folder. It does not print or
+  save the PIN. Script 08 then writes `pin.json` on each PC.
+- Run it on a copy of the repository, not the live script in Syncro. Paste the updated
+  `$PinConfig` line into the Syncro copy yourself. Do not commit the changed script 08 to git.
 - Five wrong tries lock the panel for 10 minutes. The counter is in memory, so restarting the
   tray clears it. This is a bench gate for technician actions, not a security boundary for the PC.
 
