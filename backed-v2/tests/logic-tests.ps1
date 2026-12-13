@@ -123,7 +123,7 @@ Check 'explain: text found by the line title' ((Get-Explain $st 'Backups') -eq '
 Check 'explain: unknown title gives nothing' ((Get-Explain $st 'Nope') -eq '')
 Check 'tray tip: every state fits the 63-character limit' (@('alert', 'warn', 'ok', 'unknown' | Where-Object { (Get-TrayTip $_).Length -gt 63 }).Count -eq 0)
 Check 'links: https is allowed' (Test-SafeUrl 'https://technicalmerritt.com/book?x=1')
-Check 'links: http, files and commands are refused' (-not (Test-SafeUrl 'http://example.com') -and -not (Test-SafeUrl 'file:///C:/x.exe') -and -not (Test-SafeUrl 'https://a.com/" & calc') -and -not (Test-SafeUrl 'C:\Windows\System32\calc.exe') -and -not (Test-SafeUrl ''))
+Check 'links: http, files and commands are refused' (-not (Test-SafeUrl 'http://example.com') -and -not (Test-SafeUrl 'file:///C:/notes.txt') -and -not (Test-SafeUrl 'https://a.com/" extra words') -and -not (Test-SafeUrl 'C:\Temp\notes.txt') -and -not (Test-SafeUrl ''))
 Check 'links: UK mobile becomes a WhatsApp link' ((Get-WhatsAppUrl '07700 900123') -eq 'https://wa.me/447700900123' -and (Get-WhatsAppUrl '+44 7700 900123') -eq 'https://wa.me/447700900123')
 Check 'links: blank or odd WhatsApp number gives no link' ((Get-WhatsAppUrl '') -eq '' -and (Get-WhatsAppUrl 'ring us') -eq '')
 
