@@ -37,6 +37,8 @@
     CometBackup    asset_custom_field_comet_backup
   The asset field "Comet backup" is filled in by server\comet-sync.ps1 on John's own machine.
   Leave the variable out and the Backups line works as before, from "Backup status".
+  v2: "Fix my printer". When the tray leaves requests\fix-printer.fix, this script clears the
+  print queue and restarts the print service, then reports back in a [fixes] section.
   v2 optional: set $WriteTrayStatusToAsset to $true once the asset field "Tray status" exists
   (see README). Nothing else needs a new variable.
   v2 also writes backed.ico (the Technical Merritt logo, held in this script) for the Start-menu
@@ -315,6 +317,30 @@ if ((Test-Path $HistoryFile) -and @(Get-Content $HistoryFile).Count -gt 50) {
     Set-Content -Path $HistoryFile -Value $keep -Encoding UTF8
 }
 
+# ---- v2: "Fix my printer" from the tray's Quick fixes -----------------------------------
+# The tray leaves an empty file called fix-printer.fix. Nothing in the file is read: its name
+# is the whole request, and this is the only fix there is. It clears stuck print jobs and
+# restarts the Windows print service. Waiting print jobs are lost; no documents are touched.
+$FixFile   = Join-Path $RequestDir 'fix-printer.fix'
+$FixResult = Join-Path $DataDir 'fix-printer.result'
+if (Test-Path -LiteralPath $FixFile) {
+    Remove-Item -LiteralPath $FixFile -Force -ErrorAction SilentlyContinue
+    $fixState = 'ok'; $fixText = 'The print queue was cleared and the print service restarted'
+    try {
+        Stop-Service -Name Spooler -Force -ErrorAction Stop
+        $spool = Join-Path $env:SystemRoot 'System32\spool\PRINTERS'
+        if (Test-Path -LiteralPath $spool) {
+            Get-ChildItem -LiteralPath $spool -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Extension -in '.spl', '.shd' } |
+                Remove-Item -Force -ErrorAction SilentlyContinue
+        }
+    } catch { $fixState = 'fail'; $fixText = 'The printer fix could not be run' }
+    try { Start-Service -Name Spooler -ErrorAction Stop } catch { $fixState = 'fail'; $fixText = 'The print service did not start again. Please restart this PC' }
+    $fixLine = '{0}|{1}|{2}' -f (Get-Date).ToString('o'), $fixState, $fixText
+    [IO.File]::WriteAllText($FixResult, $fixLine, (New-Object System.Text.UTF8Encoding($false)))
+    Write-Output "Printer fix requested from the tray: $fixState."
+}
+
 # ---- 3. Build the member-friendly status ---------------------------------------------
 $checks = New-Object System.Collections.Generic.List[string]
 function Add-Check([string]$state, [string]$title, [string]$detail) {
@@ -482,6 +508,17 @@ for ($i = 0; $i -lt $BeforeRing.Count; $i++) {
 $lines += '[explain]'
 $n = 0
 foreach ($k in $Explain.Keys) { $n++; $lines += "e$n=$(Clean $k)|$(Clean $Explain[$k])" }
+
+# v2: the last printer fix, shown on the tray's Quick fixes screen for a day
+$lines += '[fixes]'
+if (Test-Path -LiteralPath $FixResult) {
+    try {
+        $fx = ([IO.File]::ReadAllText($FixResult)).Trim() -split '\|', 3
+        $fxAt = [datetime]::Parse($fx[0], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
+        if (((Get-Date) - $fxAt).TotalHours -lt 24) { $lines += ('printer={0}|{1}|{2}' -f $fxAt.ToString('HH:mm'), $fx[1], (Clean $fx[2])) }
+        else { Remove-Item -LiteralPath $FixResult -Force -ErrorAction SilentlyContinue }
+    } catch { }
+}
 
 # UTF-16 with BOM so the tray reads accents and symbols correctly
 $tmp = "$StatusFile.tmp"

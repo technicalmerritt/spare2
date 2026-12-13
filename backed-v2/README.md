@@ -1,6 +1,6 @@
 # Backed tray v2
 
-Status: built and logic-tested on Linux (PowerShell 7), 167 checks passing. **The window, the tray
+Status: built and logic-tested on Linux (PowerShell 7), 180 checks passing. **The window, the tray
 icon and everything Windows-only have not been run on Windows since this round of changes.** Test on
 LAPTOP-G2LH868V before anything goes near a member's PC. See `TEST-CHECKLIST.md`.
 
@@ -71,18 +71,18 @@ tools when you need them.
 - **Tray status on the asset:** off (`$WriteTrayStatusToAsset = $false`). Turn on once the field exists.
 - **Backed Up link:** needs the set-up steps below, and your go-ahead for the new Syncro field and variable.
 - **Backup day limits:** "Needs a look" after 4 days without a backup, "Action needed" after 14 (`$BackupWarnDays`, `$BackupAlertDays` in script 08). Change them if members' PCs are often off for longer.
-- **Fix my printer:** a fix that needs admin rights would have to be run by script 08 from a request file. Not built. Say if you want it.
 - **TM Toolset on the PC:** whether any of its checks can run without a screen, so they can be Syncro scripts.
 
 ## Quick fixes (in the tray)
 
-A "Quick fixes" button on the home screen and in the right-click menu. Everything runs as the member
+A "Quick fixes" button on the home screen and in the right-click menu. Everything except the printer fix runs as the member
 and changes nothing on its own:
 
 | Fix | What it does |
 |---|---|
 | Check my internet | Tests the router, the internet and website look-up, and says in plain English which one is at fault. "Ask John about this" puts the result into a help request. |
 | Restart this PC | Asks first, then restarts after 10 seconds. |
+| Fix my printer | Asks first. Leaves a marker file; script 08 (within 15 minutes) clears stuck print jobs and restarts the Windows print service, then the screen says it is done. Waiting print jobs are lost; documents are not touched. This is the only fix script 08 will run, and nothing inside the marker file is read. |
 | Free up space | Shows how full the drive is. The button opens Windows' own Storage screen. The tray deletes nothing. |
 | Windows updates | Opens Windows Update. |
 | About this PC | PC name, Windows version, make and model, memory and network address, with a Copy button. |
@@ -142,7 +142,7 @@ Limits and things not proven:
 ## Testing
 
 Run `powershell -ExecutionPolicy Bypass -File .\tests\logic-tests.ps1` from `backed-v2`.
-Last run on Linux (PowerShell 7): 167 passed, 0 failed. The earlier version passed 82 of 82 on
+Last run on Linux (PowerShell 7): 180 passed, 0 failed. The earlier version passed 82 of 82 on
 Windows PowerShell 5.1; this version has not been run there yet. The tests do not cover the window,
 the tray icon, the screen picture, the restart button, the scheduled task, or any real Syncro call.
 To look at the window without installing anything:

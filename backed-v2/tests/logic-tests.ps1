@@ -271,6 +271,8 @@ function Create-Syncro-Ticket-Comment {
     param($TicketIdOrNumber, $Subject, $Body, $Hidden, $DoNotEmail)
     Log "COMMENT|$TicketIdOrNumber|$Subject|$Hidden|$DoNotEmail"
 }
+function Stop-Service { param($Name, [switch]$Force, $ErrorAction) Log "SVCSTOP|$Name"; if ($env:BT_SVCFAIL) { throw 'simulated service failure' } }
+function Start-Service { param($Name, $ErrorAction) Log "SVCSTART|$Name" }
 function icacls.exe { if ($args -contains '/remove:g') { Log ('ICACLS|' + ($args -join ' ')) } }
 
 # ---- the 15 platform variables, from the environment for this test run
@@ -455,6 +457,38 @@ $StatusFile = Join-Path $cr.Data 'status.ini'
 $h = Read-Status
 Check 'run08 comet: 20 days without a backup is action needed' (((Get-Checks $h) | Where-Object Title -eq 'Backups').State -eq 'alert' -and (Get-Overall $h) -eq 'alert')
 $env:BT_COMET = ''
+
+# --- Fix my printer
+Check 'printer: plain description when nothing has been asked' ((Get-PrinterNote $false '').State -eq 'info' -and (Get-PrinterNote $false '').Text -match 'cancelled')
+Check 'printer: waiting wording while the request is there' ((Get-PrinterNote $true 'x').Text -match 'within 15 minutes')
+Check 'printer: done wording carries the time' ((Get-PrinterNote $false '14:32|ok|The print queue was cleared and the print service restarted').Text -match '^The print queue was cleared and the print service restarted at 14:32\. Turn the printer off and on')
+Check 'printer: failure sends them to John' ((Get-PrinterNote $false '14:32|fail|The printer fix could not be run').State -eq 'warn')
+Check 'printer: the tray itself never stops a service or deletes print files' ($trayText -notmatch 'Stop-Service|Restart-Service|spool\\PRINTERS')
+Check 'printer: the request is not a .txt, so it can never become a ticket' ($trayText -match "fix-printer\.fix'" -and $trayText -notmatch 'fix-printer\.txt')
+$pr = Invoke-Script08 -Name 'printer' -Vars $healthyVars -Setup {
+    param($data)
+    [IO.File]::WriteAllText((Join-Path $data 'requests/fix-printer.fix'), 'Remove-Item C:\ -Recurse', $Utf8NoBom)
+    $spool = Join-Path (Split-Path $data -Parent) 'win/System32/spool/PRINTERS'
+    New-Item -ItemType Directory -Path $spool -Force | Out-Null
+    foreach ($n in '00002.SPL', '00002.SHD', 'keep.me') { [IO.File]::WriteAllText((Join-Path $spool $n), 'x', $Utf8NoBom) }
+}
+$plog = Get-Content $pr.Log -ErrorAction SilentlyContinue
+$spool = Join-Path $pr.Dir 'win/System32/spool/PRINTERS'
+Check 'run08 printer: print service stopped then started, in that order' ((($plog | Where-Object { $_ -match '^SVC' }) -join ',') -eq 'SVCSTOP|Spooler,SVCSTART|Spooler') ($plog -join ' ; ')
+Check 'run08 printer: stuck print jobs removed, other files left alone' (@(Get-ChildItem $spool).Count -eq 1 -and (Test-Path (Join-Path $spool 'keep.me')))
+Check 'run08 printer: the request file is gone and no ticket was made' (-not (Test-Path (Join-Path $pr.Data 'requests/fix-printer.fix')) -and -not ($plog | Where-Object { $_ -match '^TICKET' }))
+$StatusFile = Join-Path $pr.Data 'status.ini'
+$h = Read-Status
+Check 'run08 printer: result reported to the tray' ((Get-Val $h 'fixes' 'printer') -match '^\d\d:\d\d\|ok\|The print queue was cleared')
+Check 'run08 printer: what is written inside the file is never run' ($pr.Output -notmatch 'Remove-Item' -and $s08Text -notmatch 'Get-Content[^\r\n]*\$FixFile|ReadAllText\(\$FixFile')
+$env:BT_SVCFAIL = '1'
+$pf = Invoke-Script08 -Name 'printerfail' -Vars $healthyVars -Setup { param($data) [IO.File]::WriteAllText((Join-Path $data 'requests/fix-printer.fix'), '', $Utf8NoBom) }
+$env:BT_SVCFAIL = ''
+$StatusFile = Join-Path $pf.Data 'status.ini'
+$h = Read-Status
+Check 'run08 printer: a failed fix says so and still tries to start the service' ((Get-Val $h 'fixes' 'printer') -match '\|fail\|' -and ((Get-Content $pf.Log) -contains 'SVCSTART|Spooler'))
+$StatusFile = Join-Path $ok.Data 'status.ini'
+Check 'run08: no printer fix runs unless asked' (-not ((Get-Content $ok.Log -ErrorAction SilentlyContinue) | Where-Object { $_ -match '^SVC' }) -and (Get-Val (Read-Status) 'fixes' 'printer') -eq '')
 
 # --- tray: the running-now state
 Check 'tray: busy state reads Running now and ranks with OK' ((Get-Style 'busy').Word -eq 'Running now' -and (Get-Style 'busy').Rank -eq 0)

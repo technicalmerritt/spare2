@@ -290,6 +290,17 @@ function Get-WindowsName {
     return $name
 }
 
+# What the "Fix my printer" line says: waiting, done, failed, or the plain description.
+# $Last is the [fixes] printer value from the status file: "HH:mm|ok|text".
+function Get-PrinterNote {
+    param([bool]$Waiting, [string]$Last)
+    if ($Waiting) { return @{ State = 'busy'; Text = 'Asked. This PC will clear the print queue within 15 minutes. Leave it switched on.' } }
+    $p = ($Last + '') -split '\|', 3
+    if ($p.Count -eq 3 -and $p[1] -eq 'ok')   { return @{ State = 'ok';   Text = "$($p[2]) at $($p[0]). Turn the printer off and on, then print again. If it still will not print, ask John." } }
+    if ($p.Count -eq 3 -and $p[1] -eq 'fail') { return @{ State = 'warn'; Text = "$($p[2]) (tried at $($p[0])). Please ask John." } }
+    return @{ State = 'info'; Text = 'Clears stuck print jobs and restarts printing on this PC. Anything waiting to print is cancelled.' }
+}
+
 # ---- Requests (the live file format: Urgent line, ---, then the member's words) -----
 # scam-*.txt is a scam request. help-*.txt is everything else. Script 08 reads both.
 # -Capture is a script block that saves a screenshot to the path it is given. Script 08
@@ -541,6 +552,17 @@ $Xaml = @'
         <Border BorderBrush="#E2E8F0" BorderThickness="0,0,0,1" Padding="0,12">
           <StackPanel>
             <DockPanel>
+              <Button x:Name="BtnFixPrinter" DockPanel.Dock="Right" Content="Fix printer" Padding="12,6" MinWidth="132" Margin="12,0,0,0" Background="White" BorderBrush="#2B6CB0" Foreground="#193661" VerticalAlignment="Top"/>
+              <StackPanel>
+                <TextBlock Text="Fix my printer" FontWeight="Bold" FontSize="15" Foreground="#193661"/>
+                <TextBlock x:Name="TxtPrinter" Text="" TextWrapping="Wrap" Foreground="#4A5568"/>
+              </StackPanel>
+            </DockPanel>
+          </StackPanel>
+        </Border>
+        <Border BorderBrush="#E2E8F0" BorderThickness="0,0,0,1" Padding="0,12">
+          <StackPanel>
+            <DockPanel>
               <Button x:Name="BtnStorage" DockPanel.Dock="Right" Content="Open clean-up" Padding="12,6" MinWidth="132" Margin="12,0,0,0" Background="White" BorderBrush="#2B6CB0" Foreground="#193661" VerticalAlignment="Top"/>
               <StackPanel>
                 <TextBlock Text="Free up space" FontWeight="Bold" FontSize="15" Foreground="#193661"/>
@@ -724,7 +746,15 @@ function Get-PcDetails {
     return ($lines -join "`r`n")
 }
 
+function Update-PrinterLine {
+    $waiting = Test-Path -LiteralPath (Join-Path $RequestDir 'fix-printer.fix')
+    $note = Get-PrinterNote $waiting (Get-Val $script:S 'fixes' 'printer')
+    (G 'TxtPrinter').Text = $note.Text
+    (G 'BtnFixPrinter').IsEnabled = (-not $waiting)
+}
+
 function Open-Tools {
+    Update-PrinterLine
     (G 'NetBox').Visibility = 'Collapsed'
     (G 'TxtPcCopied').Text = ''
     try {
@@ -1184,6 +1214,19 @@ function Show-Sent {
 })
 (G 'BtnNetAsk').Add_Click({ Open-Help 'help' ('I ran "Check my internet" and it said: ' + (G 'TxtNetResult').Text + "`r`n") })
 (G 'BtnToolRestart').Add_Click({ Request-Restart })
+(G 'BtnFixPrinter').Add_Click({
+    $q = "Clear the print queue on this PC?`n`nAnything waiting to print will be cancelled, so you will need to print it again. Your documents are not touched.`n`nIt happens within 15 minutes."
+    if ([Windows.MessageBox]::Show($Win, $q, 'Fix my printer', 'YesNo', 'Question') -ne 'Yes') { return }
+    try {
+        if (-not (Test-Path -LiteralPath $RequestDir)) { New-Item -ItemType Directory -Path $RequestDir -Force | Out-Null }
+        [IO.File]::WriteAllText((Join-Path $RequestDir 'fix-printer.fix'), '')
+    } catch {
+        Write-Log ('Printer fix: ' + $_.Exception.Message)
+        (G 'TxtPrinter').Text = 'That could not be asked for. Please use Get help from John.'
+        return
+    }
+    Update-PrinterLine
+})
 (G 'BtnStorage').Add_Click({ Open-Settings 'ms-settings:storagesense' })
 (G 'BtnUpdates').Add_Click({ Open-Settings 'ms-settings:windowsupdate' })
 (G 'BtnCopyPc').Add_Click({
@@ -1403,6 +1446,7 @@ $timer.Add_Tick({
         Update-TrayIcon
         Show-News
         if ($script:Panel -eq 'requests' -and $Win.IsVisible) { Update-Requests }
+        if ($script:Panel -eq 'tools' -and $Win.IsVisible) { Update-PrinterLine }
         if (-not $Win.IsVisible -and (Test-NewVersion)) { Restart-Tray }
     } catch { Write-Log ('Timer: ' + $_.Exception.Message) }
 })
