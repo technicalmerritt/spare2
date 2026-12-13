@@ -33,6 +33,10 @@
     Devices        customer_custom_field_devices_covered
     MemberName     customer_business_name_or_customer_full_name
     PortalLink     customer_custom_field_portal_link
+  v2 optional, for members with Backed Up (Comet): add one more variable
+    CometBackup    asset_custom_field_comet_backup
+  The asset field "Comet backup" is filled in by server\comet-sync.ps1 on John's own machine.
+  Leave the variable out and the Backups line works as before, from "Backup status".
   v2 optional: set $WriteTrayStatusToAsset to $true once the asset field "Tray status" exists
   (see README). Nothing else needs a new variable.
   v2 also writes backed.ico (the Technical Merritt logo, held in this script) for the Start-menu
@@ -53,6 +57,8 @@ $IssueType    = 'Backed'                 # ticket issue type for tray requests
 $WriteTrayStatusToAsset = $false         # v2: $true writes the overall result to the asset field "Tray status"
 
 # ---- v2 settings (John can edit) -----------------------------------------------------
+$BackupWarnDays  = 4      # Backed Up: no finished backup for more than this many days = "Needs a look"
+$BackupAlertDays = 14     # ... and more than this many days = "Action needed"
 # "Before you ring" lines. {Tier} and {Devices} are filled in from the customer record.
 $BeforeRing = @(
     'Opening hours: Monday to Friday 9am to 5pm, Saturday 10am to 2pm, closed Sunday.',
@@ -154,6 +160,54 @@ function Clean([string]$s) {
     if (-not $s) { return '' }
     $s = $s -replace '\{\{.*?\}\}', ''         # unfilled platform variable
     return (($s -replace '[\r\n|]+', ' ').Trim())
+}
+
+# ---- v2: the Backed Up (Comet) line ----------------------------------------------------
+# The line is written by server\comet-sync.ps1. Its parts, any of which may be missing:
+#   "Backing up now, started 13 Dec 2026, 14:05. Last backup 12 Dec 2026, 03:10.
+#    42 GB stored of 250 GB. Last try 13 Dec 2026, 03:10 did not finish. Checked 13 Dec 2026, 14:10."
+# or "No backup yet." in place of "Last backup ...". Returns $null when the line is not one of ours.
+function Read-CometDate([string]$s) {
+    try { return [datetime]::ParseExact($s, 'd MMM yyyy, HH:mm', [Globalization.CultureInfo]::InvariantCulture) } catch { return $null }
+}
+function Format-CometWhen($d, [datetime]$Now) {
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $t = $d.ToString('HH:mm', $inv)
+    if ($d.Date -eq $Now.Date) { return "today at $t" }
+    if ($d.Date -eq $Now.Date.AddDays(-1)) { return "yesterday at $t" }
+    return ($d.ToString('d MMM', $inv) + " at $t")
+}
+function Get-CometCheck([string]$Line, [datetime]$Now, [int]$WarnDays = 4, [int]$AlertDays = 14) {
+    $date = '\d{1,2} \w{3} \d{4}, \d{2}:\d{2}'
+    if ($Line -notmatch "Last backup $date|No backup yet|Backing up now") { return $null }
+    $last = $null; $started = $null; $checked = $null
+    if ($Line -match "Last backup ($date)")              { $last = Read-CometDate $Matches[1] }
+    if ($Line -match "Backing up now, started ($date)")  { $started = Read-CometDate $Matches[1] }
+    if ($Line -match "Checked ($date)")                  { $checked = Read-CometDate $Matches[1] }
+    # "Backing up now" is only believed while the figures are fresh (checked in the last hour).
+    $running = ($started -and $checked -and ($Now - $checked).TotalMinutes -le 60 -and ($Now - $checked).TotalMinutes -ge -10)
+    $space = ''; $nearlyFull = $false
+    if ($Line -match '(([\d.]+) (MB|GB|TB) stored(?: of ([\d.]+) (MB|GB|TB))?)') {
+        $space = ' ' + $Matches[1] + '.'
+        if ($Matches[4]) {
+            $unit = @{ MB = 1; GB = 1024; TB = 1048576 }
+            $inv = [Globalization.CultureInfo]::InvariantCulture
+            $used = [double]::Parse($Matches[2], $inv) * $unit[$Matches[3]]
+            $limit = [double]::Parse($Matches[4], $inv) * $unit[$Matches[5]]
+            if ($limit -gt 0 -and ($used / $limit) -ge 0.9) { $nearlyFull = $true }
+        }
+    }
+    if (-not $last) {
+        if ($running) { return @{ State = 'busy'; Text = 'Your first backup is running now. It can take a day or more. You can keep using this PC.' } }
+        return @{ State = 'warn'; Text = 'Backed Up is set up, but the first backup has not finished yet. Leave this PC on and connected to the internet. If this is still here tomorrow, ask John.' }
+    }
+    $when = Format-CometWhen $last $Now
+    $days = [int][Math]::Floor(($Now - $last).TotalDays)
+    if ($running) { return @{ State = 'busy'; Text = "Backing up now. You can keep using this PC. Last finished backup: $when.$space" } }
+    if ($days -gt $AlertDays) { return @{ State = 'alert'; Text = "No backup for $days days. Your newer files are not protected. Please ask John." } }
+    if ($days -gt $WarnDays)  { return @{ State = 'warn';  Text = "No backup for $days days. Leave this PC on and connected to the internet for a few hours. If it does not catch up, ask John." } }
+    if ($nearlyFull)          { return @{ State = 'warn';  Text = "Last backup $when. Your backup space is nearly full:$space Ask John about more space." } }
+    return @{ State = 'ok'; Text = "Last backup $when.$space" }
 }
 
 # ---- 1. Install / start the tray app -------------------------------------------------
@@ -272,9 +326,11 @@ $rt = Clean $RemoteTools
 if ($rt -and $rt -notmatch '^None') { Add-Check 'alert' 'Scam check' 'Remote-control software found. John will be in touch.' }
 elseif ($rt)                         { Add-Check 'ok'    'Scam check' 'No remote-control tools found' }
 
-# Backups
+# Backups. A Backed Up (Comet) line wins when there is one; otherwise as before.
 $bk = Clean $Backup
-if ($bk) {
+$cometCheck = Get-CometCheck (Clean $CometBackup) (Get-Date) $BackupWarnDays $BackupAlertDays
+if ($cometCheck) { Add-Check $cometCheck.State 'Backups' $cometCheck.Text }
+elseif ($bk) {
     $bkShort = ($bk -replace '\s*\(\d{2} \w{3} \d{4}\)$', '')
     if ($bk -match 'no backup found|No user profiles') { Add-Check 'alert' 'Backups' 'No backup found. Ask John about setting one up.' }
     elseif ($bk -match 'not (being )?backed up|signed in, but') { Add-Check 'warn' 'Backups' 'OneDrive is signed in, but your folders aren''t being backed up yet.' }

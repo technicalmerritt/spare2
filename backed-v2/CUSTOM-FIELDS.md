@@ -58,3 +58,11 @@ the live scripts 11 and 12 (see `SCRIPT-CHANGES.md`).
 The shop details in script 08 are constants, not fields:
 phone `01923 549008`, email `help@technicalmerritt.com`, website `https://technicalmerritt.com`.
 WhatsApp and booking are blank, so those items stay hidden.
+
+## Backed Up link (new, optional)
+
+| Field | Where | Type | Written by | Read by |
+|---|---|---|---|---|
+| Comet backup | Asset | Text | `server/comet-sync.ps1` on John's machine | Script 08, variable `CometBackup` = `asset_custom_field_comet_backup` |
+
+Example value: `Backing up now, started 13 Dec 2026, 14:05. Last backup 12 Dec 2026, 03:10. 42 GB stored of 250 GB. Checked 13 Dec 2026, 14:10.`

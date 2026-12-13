@@ -132,6 +132,21 @@ Check 'links: http, files and commands are refused' (-not (Test-SafeUrl 'http://
 Check 'links: UK mobile becomes a WhatsApp link' ((Get-WhatsAppUrl '07700 900123') -eq 'https://wa.me/447700900123' -and (Get-WhatsAppUrl '+44 7700 900123') -eq 'https://wa.me/447700900123')
 Check 'links: blank or odd WhatsApp number gives no link' ((Get-WhatsAppUrl '') -eq '' -and (Get-WhatsAppUrl 'ring us') -eq '')
 
+# --- quick fixes: the wording for each result
+Check 'internet: all working is OK' ((Get-InternetVerdict $true $true $true $true).State -eq 'ok')
+Check 'internet: no network at all points at Wi-Fi' ((Get-InternetVerdict $false $false $false $false).Text -match 'not connected to Wi-Fi')
+Check 'internet: router answers but internet down points at the router and provider' ((Get-InternetVerdict $true $true $false $false).Text -match 'internet is down' -and (Get-InternetVerdict $true $true $false $false).State -eq 'alert')
+Check 'internet: router not answering says so' ((Get-InternetVerdict $true $false $false $false).Text -match 'cannot reach your router')
+Check 'internet: connected but names fail suggests a restart' ((Get-InternetVerdict $true $true $true $false).State -eq 'warn' -and (Get-InternetVerdict $true $true $true $false).Text -match 'Restart this PC')
+Check 'internet: a router that ignores the test is fine when the internet works' ((Get-InternetVerdict $true $false $true $true).State -eq 'ok')
+Check 'space: plenty free is OK' ((Get-SpaceVerdict 120GB 476GB).State -eq 'ok' -and (Get-SpaceVerdict 120GB 476GB).Text -match '^120 GB free of 476 GB\.')
+Check 'space: under 10 GB free warns' ((Get-SpaceVerdict 6GB 238GB).State -eq 'warn')
+Check 'space: under 8 percent free warns on a big drive' ((Get-SpaceVerdict 60GB 1000GB).State -eq 'warn')
+Check 'space: unreadable drive does not crash' ((Get-SpaceVerdict 0 0).State -eq 'info')
+Check 'windows name: build 22631 is Windows 11, 19045 is Windows 10' ((Get-WindowsName 22631 '23H2') -eq 'Windows 11 (23H2)' -and (Get-WindowsName 19045) -eq 'Windows 10')
+Check 'quick fixes: only Windows Settings pages can be opened' ($trayText -match "notmatch '\^ms-settings:\[a-z-\]\+\$'")
+Check 'quick fixes: nothing is deleted or changed by the tray' ($trayText -notmatch 'Remove-Item -Recurse|Clear-RecycleBin|cleanmgr|Stop-Service|Set-ItemProperty|reg(\.exe)? add')
+
 # --- plain-text conversion for requests
 $fancy = 'Caf' + [char]0x00E9 + ' bill ' + [char]0x00A3 + '50 ' + [char]0x201C + 'urgent' + [char]0x201D + ' it' + [char]0x2019 + 's ' + [char]0x2013 + ' ok' + [char]0x2026
 Check 'ascii: pound, accents and curly quotes become readable text' ((Convert-ToAscii $fancy) -eq 'Cafe bill GBP 50 "urgent" it''s - ok...') (Convert-ToAscii $fancy)
@@ -265,6 +280,7 @@ $Battery = $env:BT_BATTERY;     $Snapshot = ''; $Message = $env:BT_MESSAGE
 $Tier = $env:BT_TIER;           $Since = '01 Nov 2026'; $Renewal = '01 Nov 2027'
 $Devices = $env:BT_DEVICES;     $MemberName = 'Backed Test Customer'
 $PortalLink = 'https://technicalmerritt.syncromsp.com/portal/x'
+$CometBackup = $env:BT_COMET
 '@
 
 function Invoke-Script08 {
@@ -394,6 +410,106 @@ Check 'run08 healthy: no restart row without restart.json' (@((Get-Checks $h) | 
 Check 'run08 healthy: overall ok when nothing needs a look' ((Get-Overall $h) -eq 'ok') ("overall=" + (Get-Val $h 'status' 'overall'))
 Check 'run08 healthy: no request history yet' ((Get-Numbered $h 'history' 'h').Count -eq 0)
 Check 'run08 healthy: blank Devices field still reads properly' ((Get-Val $h 'beforering' 'line2') -eq 'Your membership: Backed Complete. It covers your PCs.') (Get-Val $h 'beforering' 'line2')
+
+# --- Backed Up (Comet): script 08's reading of the line
+$cut = $s08Text.Substring($s08Text.IndexOf('# ---- v2: the Backed Up'))
+Invoke-Expression ($cut.Substring(0, $cut.IndexOf('# ---- 1. Install')))
+$n = [datetime]'2026-12-13T14:20:00'
+$c = Get-CometCheck 'Last backup 13 Dec 2026, 03:10. 42 GB stored of 250 GB. Checked 13 Dec 2026, 14:10.' $n
+Check 'comet: a backup today is OK and says today' ($c.State -eq 'ok' -and $c.Text -eq 'Last backup today at 03:10. 42 GB stored of 250 GB.') $c.Text
+$c = Get-CometCheck 'Last backup 12 Dec 2026, 23:10. 42 GB stored. Checked 13 Dec 2026, 14:10.' $n
+Check 'comet: yesterday wording, no limit set' ($c.Text -eq 'Last backup yesterday at 23:10. 42 GB stored.') $c.Text
+$c = Get-CometCheck 'Backing up now, started 13 Dec 2026, 14:05. Last backup 12 Dec 2026, 03:10. 42 GB stored of 250 GB. Checked 13 Dec 2026, 14:10.' $n
+Check 'comet: running now shows as busy with the last finished backup' ($c.State -eq 'busy' -and $c.Text -match '^Backing up now\. .*Last finished backup: yesterday at 03:10\. 42 GB stored of 250 GB\.$') $c.Text
+$c = Get-CometCheck 'Backing up now, started 13 Dec 2026, 09:05. Last backup 12 Dec 2026, 03:10. Checked 13 Dec 2026, 09:10.' $n
+Check 'comet: running is not believed when the figures are over an hour old' ($c.State -eq 'ok') $c.Text
+$c = Get-CometCheck 'Last backup 4 Dec 2026, 03:10. 42 GB stored of 250 GB. Last try 12 Dec 2026, 03:10 did not finish. Checked 13 Dec 2026, 14:10.' $n
+Check 'comet: 9 days without a backup needs a look' ($c.State -eq 'warn' -and $c.Text -match '^No backup for 9 days') $c.Text
+$c = Get-CometCheck 'Last backup 20 Nov 2026, 03:10. Checked 13 Dec 2026, 14:10.' $n
+Check 'comet: 23 days without a backup is action needed' ($c.State -eq 'alert' -and $c.Text -match 'No backup for 23 days') $c.Text
+$c = Get-CometCheck 'No backup yet. Checked 13 Dec 2026, 14:10.' $n
+Check 'comet: no backup yet needs a look' ($c.State -eq 'warn' -and $c.Text -match 'first backup has not finished')
+$c = Get-CometCheck 'Backing up now, started 13 Dec 2026, 12:00. No backup yet. Checked 13 Dec 2026, 14:10.' $n
+Check 'comet: first backup running is busy, not a warning' ($c.State -eq 'busy' -and $c.Text -match 'first backup is running')
+$c = Get-CometCheck 'Last backup 13 Dec 2026, 03:10. 236 GB stored of 250 GB. Checked 13 Dec 2026, 14:10.' $n
+Check 'comet: space over 90 percent used needs a look' ($c.State -eq 'warn' -and $c.Text -match 'nearly full')
+$c = Get-CometCheck 'Last backup 13 Dec 2026, 03:10. 900 MB stored of 1.5 TB. Checked 13 Dec 2026, 14:10.' $n
+Check 'comet: mixed units are compared properly' ($c.State -eq 'ok')
+Check 'comet: a blank or foreign line is left to the old rule' ($null -eq (Get-CometCheck '' $n) -and $null -eq (Get-CometCheck 'OneDrive is backing up Desktop' $n))
+
+# --- Backed Up (Comet): script 08 end to end
+$inv = [Globalization.CultureInfo]::InvariantCulture
+$f = 'd MMM yyyy, HH:mm'
+$cv = @{} + $healthyVars
+$cv['BACKUP'] = "OneDrive is signed in, but your folders aren't being backed up yet."
+$cv['COMET'] = ('Backing up now, started {0}. Last backup {1}. 42 GB stored of 250 GB. Checked {2}.' -f (Get-Date).AddMinutes(-20).ToString($f, $inv), (Get-Date).AddDays(-1).ToString($f, $inv), (Get-Date).AddMinutes(-5).ToString($f, $inv))
+$cr = Invoke-Script08 -Name 'comet' -Vars $cv -Setup { param($data) }
+$StatusFile = Join-Path $cr.Data 'status.ini'
+$h = Read-Status
+$b = @((Get-Checks $h) | Where-Object Title -eq 'Backups')
+Check 'run08 comet: one Backups line, and the Comet line wins over OneDrive' ($b.Count -eq 1 -and $b[0].State -eq 'busy' -and $b[0].Text -match '^Backing up now') ($b | ForEach-Object Text)
+Check 'run08 comet: a running backup does not turn the tray amber' ((Get-Overall $h) -eq 'ok') (Get-Val $h 'status' 'overall')
+$cv['COMET'] = ('Last backup {0}. 42 GB stored of 250 GB. Checked {1}.' -f (Get-Date).AddDays(-20).ToString($f, $inv), (Get-Date).AddMinutes(-5).ToString($f, $inv))
+$cr = Invoke-Script08 -Name 'cometold' -Vars $cv -Setup { param($data) }
+$StatusFile = Join-Path $cr.Data 'status.ini'
+$h = Read-Status
+Check 'run08 comet: 20 days without a backup is action needed' (((Get-Checks $h) | Where-Object Title -eq 'Backups').State -eq 'alert' -and (Get-Overall $h) -eq 'alert')
+$env:BT_COMET = ''
+
+# --- tray: the running-now state
+Check 'tray: busy state reads Running now and ranks with OK' ((Get-Style 'busy').Word -eq 'Running now' -and (Get-Style 'busy').Rank -eq 0)
+Check 'tray: Add Backed Up is only offered to someone without it' ($trayText -match "Text -match 'No backup found\|OneDrive'")
+
+# --- Backed Up (Comet): the server script's own sums, with made-up jobs
+$srvPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'server/comet-sync.ps1'
+$srvText = [IO.File]::ReadAllText($srvPath, [Text.Encoding]::UTF8)
+$perr = $null
+[void][Management.Automation.Language.Parser]::ParseInput($srvText, [ref]$null, [ref]$perr)
+Check 'server: script parses' ($perr.Count -eq 0)
+Check 'server: ASCII only' ($srvText -notmatch '[^\x00-\x7F]')
+Check 'server: changes nothing without -Write' ($srvText -match 'if \(-not \$Write\) \{ \$would\+\+' -and $srvText.IndexOf('if (-not $Write)') -lt $srvText.IndexOf("Invoke-Syncro 'Put'"))
+Check 'server: no key or token is written in the script' ($srvText -notmatch '(?i)(token|key)\s*=\s*[''"][A-Za-z0-9]{16,}')
+$cut = $srvText.Substring($srvText.IndexOf('# ---- Pure helpers'))
+Invoke-Expression ($cut.Substring(0, $cut.IndexOf('# ---- End of pure helpers')))
+$now2 = Get-Date
+function U($d) { return [long]([DateTimeOffset]$d).ToUnixTimeSeconds() }
+function J($dev, $class, $status, $startD, $endD) { [pscustomobject]@{ GUID = [guid]::NewGuid().ToString(); DeviceID = $dev; Classification = $class; Status = $status; StartTime = (U $startD); EndTime = $(if ($endD) { U $endD } else { 0 }) } }
+$jobs = @(
+    (J 'dev1' 4001 5000 $now2.AddDays(-3) $now2.AddDays(-3).AddHours(1)),
+    (J 'dev1' 4001 5000 $now2.AddDays(-1) $now2.AddDays(-1).AddHours(1)),
+    (J 'dev1' 4002 5000 $now2.AddHours(-2) $now2.AddHours(-1)),
+    (J 'dev1' 4001 7002 $now2.AddHours(-10) $now2.AddHours(-9)),
+    (J 'dev1' 4001 6001 $now2.AddMinutes(-30) $null),
+    (J 'dev2' 4001 5000 $now2.AddHours(-5) $now2.AddHours(-4)),
+    (J 'dev3' 4001 6001 $now2.AddDays(-6) $null),
+    (J 'dev3' 4001 7006 $now2.AddHours(-3) $now2.AddHours(-3))
+)
+$s1 = Get-DeviceSummary $jobs 'dev1' $now2
+Check 'server: last backup is the newest finished backup job, not a restore' ([Math]::Abs(($s1.Last - $now2.AddDays(-1).AddHours(1)).TotalSeconds) -lt 2)
+Check 'server: a running job is picked up with its start time' ($s1.Started -and [Math]::Abs(($s1.Started - $now2.AddMinutes(-30)).TotalSeconds) -lt 2)
+Check 'server: a failed try newer than the last good backup is reported' ($s1.FailedAt -and $s1.FailedAt -gt $s1.Last)
+$s2 = Get-DeviceSummary $jobs 'dev2' $now2
+Check 'server: jobs are kept apart by device' (-not $s2.Started -and -not $s2.FailedAt -and $s2.Last)
+$s3 = Get-DeviceSummary $jobs 'dev3' $now2
+Check 'server: a job stuck running for days is not shown as running; a skipped job is not a failure' (-not $s3.Started -and -not $s3.FailedAt -and -not $s3.Last)
+Check 'server: sizes read sensibly' ((Format-Size 45GB) -eq '45 GB' -and (Format-Size 1.5GB) -eq '1.5 GB' -and (Format-Size 300MB) -eq '300 MB' -and (Format-Size 2TB) -eq '2 TB')
+$profiles = '{"anne":{"Devices":{"dev1":{"FriendlyName":"Anne-Laptop"}},"Destinations":{"v1":{"StorageLimitEnabled":true,"StorageLimitBytes":268435456000,"Statistics":{"ClientProvidedSize":{"Size":45097156608}}}}},"bob":{"Devices":{"dev2":{"FriendlyName":"SHARED-PC"},"dev9":{"FriendlyName":"Bobs iMac"}},"Destinations":{}},"cat":{"Devices":{"dev3":{"FriendlyName":"shared-pc"}}},"dan":{"Devices":{"dev4":{"FriendlyName":"DESKTOP-ABC123"}}}}' | ConvertFrom-Json
+$dm = Get-DeviceMap $profiles ('{"OFFICE-PC":"dan","SHARED-PC":"bob"}' | ConvertFrom-Json)
+Check 'server: devices match PCs by name, whatever the capitals' ($dm.Map['ANNE-LAPTOP'].DeviceId -eq 'dev1' -and $dm.Map['ANNE-LAPTOP'].User -eq 'anne')
+Check 'server: an override names the account for a PC called something else' ($dm.Map['OFFICE-PC'].DeviceId -eq 'dev4')
+Check 'server: two devices with one name are settled by the override' ($dm.Map['SHARED-PC'].DeviceId -eq 'dev2' -and $dm.Clashes.Count -eq 0)
+$dm2 = Get-DeviceMap $profiles $null
+Check 'server: without an override, a shared name is skipped, never guessed' (-not $dm2.Map.ContainsKey('SHARED-PC') -and $dm2.Clashes -contains 'SHARED-PC')
+$sp = Get-AccountSpace $profiles.anne
+$line = Format-BackupLine $s1 $sp $now2
+Check 'server: line carries running, last backup, space, failed try and the check time' ($line -match '^Backing up now, started .+\. Last backup .+\. 42 GB stored of 250 GB\. Last try .+ did not finish\. Checked .+\.$') $line
+$back = Get-CometCheck $line $now2
+Check 'server to script 08: the line the server writes is understood by script 08' ($back.State -eq 'busy' -and $back.Text -match '42 GB stored of 250 GB') $back.Text
+$l0 = Format-BackupLine $s3 (Get-AccountSpace $profiles.cat) $now2
+Check 'server: no backup yet is said plainly' ($l0 -match '^No backup yet\. Checked ')
+Check 'server: an unchanged line is not written again' (-not (Test-NeedsWrite 'Last backup 12 Dec 2026, 03:10. Checked 13 Dec 2026, 09:00.' 'Last backup 12 Dec 2026, 03:10. Checked 13 Dec 2026, 14:00.' $n))
+Check 'server: a changed line is written' (Test-NeedsWrite 'Last backup 11 Dec 2026, 03:10. Checked 13 Dec 2026, 09:00.' 'Last backup 12 Dec 2026, 03:10. Checked 13 Dec 2026, 14:00.' $n)
+Check 'server: a running line is refreshed so it does not go stale' ((Test-NeedsWrite 'Backing up now, started 13 Dec 2026, 13:00. No backup yet. Checked 13 Dec 2026, 13:20.' 'Backing up now, started 13 Dec 2026, 13:00. No backup yet. Checked 13 Dec 2026, 14:20.' $n) -and -not (Test-NeedsWrite 'Backing up now, started 13 Dec 2026, 13:00. No backup yet. Checked 13 Dec 2026, 14:05.' 'Backing up now, started 13 Dec 2026, 13:00. No backup yet. Checked 13 Dec 2026, 14:20.' $n))
 
 Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 Write-Output ''

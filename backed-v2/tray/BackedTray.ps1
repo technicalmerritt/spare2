@@ -44,6 +44,7 @@ $Sym = @{
     Cross   = [string][char]0x2715
     Bang    = '!'
     Info    = 'i'
+    Up      = [string][char]0x2191
     Chevron = [string][char]0x203A
     Dash    = [string][char]0x2013
     Dot     = [string][char]0x2022
@@ -106,6 +107,7 @@ function Get-Style {
         'alert' { return @{ Symbol = $Sym.Cross; Word = 'Action needed';    Fill = '#B42318'; Rank = 3 } }
         'warn'  { return @{ Symbol = $Sym.Bang;  Word = 'Needs a look';     Fill = '#B45309'; Rank = 2 } }
         'info'  { return @{ Symbol = $Sym.Info;  Word = 'For information';  Fill = '#2B6CB0'; Rank = 1 } }
+        'busy'  { return @{ Symbol = $Sym.Up;    Word = 'Running now';      Fill = '#2B6CB0'; Rank = 0 } }
         default { return @{ Symbol = $Sym.Tick;  Word = 'OK';               Fill = '#1E7B3A'; Rank = 0 } }
     }
 }
@@ -249,6 +251,45 @@ function Convert-ToAscii {
     return $sb.ToString()
 }
 
+# ---- Quick fixes: the wording, kept apart from the checks themselves so it can be tested --
+# What "Check my internet" tells the member. $HasNetwork: an adapter with a router address.
+function Get-InternetVerdict {
+    param([bool]$HasNetwork, [bool]$RouterOk, [bool]$InternetOk, [bool]$NamesOk)
+    if ($InternetOk -and $NamesOk) {
+        return @{ State = 'ok'; Text = 'Your internet is working. If one website will not load, the problem is probably at their end. Try again in a little while.' }
+    }
+    if ($InternetOk) {
+        return @{ State = 'warn'; Text = 'This PC is connected, but it cannot look up websites. Restart this PC. If that does not fix it, ask John.' }
+    }
+    if (-not $HasNetwork) {
+        return @{ State = 'alert'; Text = 'This PC is not connected to Wi-Fi or a network cable. Click the network symbol by the clock, check Wi-Fi is on, and choose your network.' }
+    }
+    if ($RouterOk) {
+        return @{ State = 'alert'; Text = 'This PC can reach your router, but the internet is down. Turn the router off, wait 30 seconds, and turn it back on. If it is still down after 5 minutes, ring your broadband provider.' }
+    }
+    return @{ State = 'alert'; Text = 'This PC cannot reach your router. Move closer to it if you are on Wi-Fi, then turn the router off, wait 30 seconds, and turn it back on.' }
+}
+
+# "118 GB free of 476 GB" with a warning when the drive is nearly full
+function Get-SpaceVerdict {
+    param([double]$FreeBytes, [double]$TotalBytes)
+    if ($TotalBytes -le 0) { return @{ State = 'info'; Text = 'The space on this PC could not be read.' } }
+    $free = [Math]::Round($FreeBytes / 1GB); $total = [Math]::Round($TotalBytes / 1GB)
+    $line = "$free GB free of $total GB."
+    if ($FreeBytes -lt 10GB -or ($FreeBytes / $TotalBytes) -lt 0.08) {
+        return @{ State = 'warn'; Text = "$line This PC is nearly full, which slows it down and can stop updates. Windows can clear out files it no longer needs." }
+    }
+    return @{ State = 'ok'; Text = "$line That is plenty." }
+}
+
+# Windows 11 reports itself as "Windows 10" in places, so go by the build number.
+function Get-WindowsName {
+    param([int]$Build, [string]$Version = '')
+    $name = if ($Build -ge 22000) { 'Windows 11' } elseif ($Build -ge 10240) { 'Windows 10' } else { 'Windows' }
+    if ($Version) { return "$name ($Version)" }
+    return $name
+}
+
 # ---- Requests (the live file format: Urgent line, ---, then the member's words) -----
 # scam-*.txt is a scam request. help-*.txt is everything else. Script 08 reads both.
 # -Capture is a script block that saves a screenshot to the path it is given. Script 08
@@ -350,12 +391,13 @@ $Xaml = @'
     <Border DockPanel.Dock="Bottom" Background="#F7F9FC" BorderBrush="#E2E8F0" BorderThickness="0,1,0,0" Padding="20,12">
       <DockPanel>
         <StackPanel x:Name="FooterHome" Orientation="Horizontal" DockPanel.Dock="Right">
-          <Button x:Name="BtnClose" Content="Close" Padding="18,7" Margin="8,0,0,0" MinWidth="90"/>
+          <Button x:Name="BtnClose" Content="Close" Padding="16,7" Margin="8,0,0,0" MinWidth="76"/>
         </StackPanel>
         <StackPanel x:Name="FooterHomeLeft" Orientation="Horizontal">
-          <Button x:Name="BtnHelp" Content="Get help from John" Padding="16,7" Background="White" BorderBrush="#2B6CB0" Foreground="#193661" FontWeight="SemiBold"/>
-          <Button x:Name="BtnScamHome" Content="Is this a scam?" Padding="16,7" Margin="10,0,0,0" Background="White" BorderBrush="#B42318" Foreground="#7A1A12" FontWeight="SemiBold"/>
-          <Button x:Name="BtnMyRequests" Content="My requests" Padding="14,7" Margin="10,0,0,0" Background="White" BorderBrush="#CBD5E0"/>
+          <Button x:Name="BtnHelp" Content="Get help from John" Padding="12,7" Background="White" BorderBrush="#2B6CB0" Foreground="#193661" FontWeight="SemiBold"/>
+          <Button x:Name="BtnScamHome" Content="Is this a scam?" Padding="12,7" Margin="8,0,0,0" Background="White" BorderBrush="#B42318" Foreground="#7A1A12" FontWeight="SemiBold"/>
+          <Button x:Name="BtnTools" Content="Quick fixes" Padding="12,7" Margin="8,0,0,0" Background="White" BorderBrush="#CBD5E0"/>
+          <Button x:Name="BtnMyRequests" Content="My requests" Padding="12,7" Margin="8,0,0,0" Background="White" BorderBrush="#CBD5E0"/>
         </StackPanel>
         <Button x:Name="BtnBack" Content="Back" Padding="18,7" MinWidth="90" HorizontalAlignment="Left" Visibility="Collapsed"/>
       </DockPanel>
@@ -464,6 +506,75 @@ $Xaml = @'
         <TextBlock x:Name="TxtSentRef" Foreground="#4A5568" FontSize="12" Margin="0,12,0,0" TextWrapping="Wrap"/>
       </StackPanel>
 
+      <!-- Quick fixes: safe things a member can do without John -->
+      <StackPanel x:Name="PanelTools" Margin="20,14" Visibility="Collapsed">
+        <TextBlock Text="Quick fixes" FontSize="19" FontWeight="SemiBold" Foreground="#193661"/>
+        <TextBlock Text="Safe things you can try yourself. None of these can harm your PC or your files." TextWrapping="Wrap" Foreground="#2D3748" Margin="0,6,0,2"/>
+        <Border BorderBrush="#E2E8F0" BorderThickness="0,0,0,1" Padding="0,12">
+          <StackPanel>
+            <DockPanel>
+              <Button x:Name="BtnNetCheck" DockPanel.Dock="Right" Content="Check now" Padding="12,6" MinWidth="132" Margin="12,0,0,0" Background="White" BorderBrush="#2B6CB0" Foreground="#193661" VerticalAlignment="Top"/>
+              <StackPanel>
+                <TextBlock Text="Check my internet" FontWeight="Bold" FontSize="15" Foreground="#193661"/>
+                <TextBlock x:Name="TxtNetDesc" Text="Finds out whether the problem is this PC, your router or your broadband." TextWrapping="Wrap" Foreground="#4A5568"/>
+              </StackPanel>
+            </DockPanel>
+            <Border x:Name="NetBox" BorderThickness="1" CornerRadius="4" Padding="10" Margin="0,10,0,0" Visibility="Collapsed">
+              <StackPanel>
+                <TextBlock x:Name="TxtNetResult" TextWrapping="Wrap"/>
+                <Button x:Name="BtnNetAsk" Content="Ask John about this" Padding="12,5" Margin="0,8,0,0" HorizontalAlignment="Left" Background="White" BorderBrush="#2B6CB0" Visibility="Collapsed"/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </Border>
+        <Border BorderBrush="#E2E8F0" BorderThickness="0,0,0,1" Padding="0,12">
+          <StackPanel>
+            <DockPanel>
+              <Button x:Name="BtnToolRestart" DockPanel.Dock="Right" Content="Restart now" Padding="12,6" MinWidth="132" Margin="12,0,0,0" Background="White" BorderBrush="#2B6CB0" Foreground="#193661" VerticalAlignment="Top"/>
+              <StackPanel>
+                <TextBlock Text="Restart this PC" FontWeight="Bold" FontSize="15" Foreground="#193661"/>
+                <TextBlock x:Name="TxtRestartDesc" Text="Fixes most slow-downs and odd behaviour. Save your work first." TextWrapping="Wrap" Foreground="#4A5568"/>
+              </StackPanel>
+            </DockPanel>
+          </StackPanel>
+        </Border>
+        <Border BorderBrush="#E2E8F0" BorderThickness="0,0,0,1" Padding="0,12">
+          <StackPanel>
+            <DockPanel>
+              <Button x:Name="BtnStorage" DockPanel.Dock="Right" Content="Open clean-up" Padding="12,6" MinWidth="132" Margin="12,0,0,0" Background="White" BorderBrush="#2B6CB0" Foreground="#193661" VerticalAlignment="Top"/>
+              <StackPanel>
+                <TextBlock Text="Free up space" FontWeight="Bold" FontSize="15" Foreground="#193661"/>
+                <TextBlock x:Name="TxtSpace" Text="" TextWrapping="Wrap" Foreground="#4A5568"/>
+              </StackPanel>
+            </DockPanel>
+          </StackPanel>
+        </Border>
+        <Border BorderBrush="#E2E8F0" BorderThickness="0,0,0,1" Padding="0,12">
+          <StackPanel>
+            <DockPanel>
+              <Button x:Name="BtnUpdates" DockPanel.Dock="Right" Content="Open updates" Padding="12,6" MinWidth="132" Margin="12,0,0,0" Background="White" BorderBrush="#2B6CB0" Foreground="#193661" VerticalAlignment="Top"/>
+              <StackPanel>
+                <TextBlock Text="Windows updates" FontWeight="Bold" FontSize="15" Foreground="#193661"/>
+                <TextBlock x:Name="TxtUpdatesDesc" Text="See whether Windows has updates waiting to install." TextWrapping="Wrap" Foreground="#4A5568"/>
+              </StackPanel>
+            </DockPanel>
+          </StackPanel>
+        </Border>
+        <Border BorderBrush="#E2E8F0" BorderThickness="0,0,0,1" Padding="0,12">
+          <StackPanel>
+            <DockPanel>
+              <Button x:Name="BtnCopyPc" DockPanel.Dock="Right" Content="Copy details" Padding="12,6" MinWidth="132" Margin="12,0,0,0" Background="White" BorderBrush="#2B6CB0" Foreground="#193661" VerticalAlignment="Top"/>
+              <StackPanel>
+                <TextBlock Text="About this PC" FontWeight="Bold" FontSize="15" Foreground="#193661"/>
+                <TextBlock x:Name="TxtPcDetails" Text="" TextWrapping="Wrap" Foreground="#4A5568"/>
+              </StackPanel>
+            </DockPanel>
+            <TextBlock x:Name="TxtPcCopied" Text="" Foreground="#1E5E2E" FontSize="12" Margin="0,4,0,0"/>
+          </StackPanel>
+        </Border>
+        <TextBlock Text="Not fixed? Go back and choose Get help from John." Foreground="#4A5568" Margin="0,12,0,0" TextWrapping="Wrap"/>
+      </StackPanel>
+
       <!-- My requests -->
       <StackPanel x:Name="PanelRequests" Margin="20,14" Visibility="Collapsed">
         <TextBlock Text="My requests" FontSize="19" FontWeight="SemiBold" Foreground="#193661"/>
@@ -506,7 +617,7 @@ $script:IconState    = ''
 function Show-Panel {
     param([string]$Name)
     $script:Panel = $Name
-    foreach ($p in 'Home', 'Before', 'Help', 'Sent', 'Requests') {
+    foreach ($p in 'Home', 'Before', 'Help', 'Sent', 'Tools', 'Requests') {
         (G "Panel$p").Visibility = if ($p.ToLower() -eq $Name) { 'Visible' } else { 'Collapsed' }
     }
     $isHome = ($Name -eq 'home')
@@ -552,6 +663,84 @@ function Request-Restart {
         Write-Log ('Restart failed: ' + $_.Exception.Message)
         Set-Msg 'TxtNote' 'That did not work. Use Start, Power, Restart instead.' '#B42318'
     }
+}
+
+# ---- Quick fixes -----------------------------------------------------------------------
+function Set-NetResult {
+    param([string]$State, [string]$Text)
+    $st = Get-Style $State
+    $tint = switch ($State) { 'alert' { '#FEF2F2' } 'warn' { '#FFF7ED' } 'ok' { '#F0FDF4' } default { '#EEF4FB' } }
+    (G 'NetBox').Background = & $Brush $tint
+    (G 'NetBox').BorderBrush = & $Brush $st.Fill
+    (G 'TxtNetResult').Text = $Text
+    (G 'BtnNetAsk').Visibility = if ($State -eq 'alert' -or $State -eq 'warn') { 'Visible' } else { 'Collapsed' }
+    (G 'NetBox').Visibility = 'Visible'
+}
+
+# Three quick tests: the router, the internet (by number), and looking a website up by name.
+function Test-Internet {
+    $router = $null
+    try {
+        foreach ($nic in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ($nic.OperationalStatus -ne 'Up' -or $nic.NetworkInterfaceType -eq 'Loopback') { continue }
+            foreach ($gw in $nic.GetIPProperties().GatewayAddresses) {
+                if ($gw.Address -and $gw.Address.AddressFamily -eq 'InterNetwork' -and $gw.Address.ToString() -ne '0.0.0.0') { $router = $gw.Address; break }
+            }
+            if ($router) { break }
+        }
+    } catch { }
+    $ping = New-Object Net.NetworkInformation.Ping
+    $answers = { param($addr) try { return ($ping.Send($addr, 1500).Status -eq 'Success') } catch { return $false } }
+    $routerOk = $false
+    if ($router) { $routerOk = (& $answers $router) }
+    $internetOk = (& $answers '1.1.1.1')
+    if (-not $internetOk) { $internetOk = (& $answers '8.8.8.8') }
+    $namesOk = $false
+    try {
+        $look = [Net.Dns]::BeginGetHostAddresses('www.microsoft.com', $null, $null)
+        if ($look.AsyncWaitHandle.WaitOne(3000)) { $namesOk = (@([Net.Dns]::EndGetHostAddresses($look)).Count -gt 0) }
+    } catch { }
+    $ping.Dispose()
+    return (Get-InternetVerdict -HasNetwork ([bool]$router) -RouterOk $routerOk -InternetOk $internetOk -NamesOk $namesOk)
+}
+
+function Get-PcDetails {
+    $lines = @()
+    $lines += 'PC name: ' + $env:COMPUTERNAME
+    $lines += 'Signed in as: ' + $env:USERNAME
+    try {
+        $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+        $lines += 'Windows: ' + (Get-WindowsName ([int]$cv.CurrentBuildNumber) ([string]$cv.DisplayVersion))
+    } catch { }
+    try {
+        $cs = Get-CimInstance Win32_ComputerSystem
+        $lines += 'Make and model: ' + (($cs.Manufacturer + ' ' + $cs.Model).Trim())
+        $lines += 'Memory: ' + [Math]::Round($cs.TotalPhysicalMemory / 1GB) + ' GB'
+    } catch { }
+    try {
+        $ip = @([Net.Dns]::GetHostAddresses($env:COMPUTERNAME) | Where-Object { $_.AddressFamily -eq 'InterNetwork' })[0]
+        if ($ip) { $lines += 'Network address: ' + $ip.ToString() }
+    } catch { }
+    return ($lines -join "`r`n")
+}
+
+function Open-Tools {
+    (G 'NetBox').Visibility = 'Collapsed'
+    (G 'TxtPcCopied').Text = ''
+    try {
+        $drive = New-Object IO.DriveInfo ($env:SystemDrive)
+        (G 'TxtSpace').Text = (Get-SpaceVerdict $drive.AvailableFreeSpace $drive.TotalSize).Text
+    } catch { (G 'TxtSpace').Text = 'Opens the Windows screen that clears out files it no longer needs.' }
+    try { (G 'TxtPcDetails').Text = Get-PcDetails } catch { (G 'TxtPcDetails').Text = 'PC name: ' + $env:COMPUTERNAME }
+    Show-Panel 'tools'
+    if (-not $Win.IsVisible) { $Win.Show(); Set-WindowPlace }
+    [void]$Win.Activate()
+}
+
+function Open-Settings {
+    param([string]$Page)      # a Windows Settings page, such as ms-settings:windowsupdate
+    if ($Page -notmatch '^ms-settings:[a-z-]+$') { return }
+    try { Start-Process $Page } catch { Write-Log "Could not open $Page" }
 }
 
 # ---- One-click requests (Add Backed Up, Add a device) -------------------------------
@@ -621,7 +810,7 @@ function New-Row {
     $why = Get-Explain $script:S $Item.Title
     $explain = New-Object Windows.Controls.TextBlock
     $explain.TextWrapping = 'Wrap'; $explain.Foreground = & $Brush '#2D3748'
-    $explain.Text = if ($why) { $why } elseif ($Item.State -eq 'ok') { 'Nothing for you to do here.' } else { 'Ask John if you would like to know more.' }
+    $explain.Text = if ($why) { $why } elseif ($Item.State -eq 'ok' -or $Item.State -eq 'busy') { 'Nothing for you to do here.' } else { 'Ask John if you would like to know more.' }
     [void]$detail.Children.Add($explain)
 
     $btns = New-Object Windows.Controls.StackPanel
@@ -634,7 +823,9 @@ function New-Row {
         $rb.Add_Click({ Request-Restart })
         [void]$btns.Children.Add($rb)
     }
-    if ($Item.Title -eq 'Backups' -and $Item.State -ne 'ok') {
+    $fine = ($Item.State -eq 'ok' -or $Item.State -eq 'busy')
+    # Only offer Backed Up to someone who does not have it yet.
+    if ($Item.Title -eq 'Backups' -and -not $fine -and $Item.Text -match 'No backup found|OneDrive') {
         # Neutral button, never amber or red: it is an offer, not a warning.
         $add = New-Object Windows.Controls.Button
         $add.Content = 'Add Backed Up'; $add.Padding = '12,5'; $add.Margin = $gap
@@ -644,7 +835,7 @@ function New-Row {
         })
         [void]$btns.Children.Add($add)
     }
-    if ($Item.State -ne 'ok') {
+    if (-not $fine) {
         $ask = New-Object Windows.Controls.Button
         $ask.Content = 'Ask John about this'; $ask.Padding = '12,5'; $ask.Margin = $gap
         $ask.Background = [Windows.Media.Brushes]::White; $ask.BorderBrush = & $Brush '#2B6CB0'
@@ -980,6 +1171,25 @@ function Show-Sent {
     Send-Quick 'device' "Ask John about adding another device to your membership?`n`nHe will get in touch about it." 'Please add a device to my Backed membership.'
 })
 (G 'BtnMyRequests').Add_Click({ Update-Requests; Show-Panel 'requests' })
+(G 'BtnTools').Add_Click({ Open-Tools })
+(G 'BtnNetCheck').Add_Click({
+    # Show "Checking" first, then run the tests once the screen has caught up.
+    Set-NetResult 'info' 'Checking. This takes a few seconds.'
+    (G 'BtnNetCheck').IsEnabled = $false
+    [void]$Win.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Background, [Action]{
+        try { $v = Test-Internet; Set-NetResult $v.State $v.Text }
+        catch { Write-Log ('Internet check: ' + $_.Exception.Message); Set-NetResult 'info' 'The check could not be run. Please ask John.' }
+        (G 'BtnNetCheck').IsEnabled = $true
+    })
+})
+(G 'BtnNetAsk').Add_Click({ Open-Help 'help' ('I ran "Check my internet" and it said: ' + (G 'TxtNetResult').Text + "`r`n") })
+(G 'BtnToolRestart').Add_Click({ Request-Restart })
+(G 'BtnStorage').Add_Click({ Open-Settings 'ms-settings:storagesense' })
+(G 'BtnUpdates').Add_Click({ Open-Settings 'ms-settings:windowsupdate' })
+(G 'BtnCopyPc').Add_Click({
+    try { [Windows.Clipboard]::SetText((G 'TxtPcDetails').Text); (G 'TxtPcCopied').Text = 'Copied. You can now paste it into an email or a message.' }
+    catch { (G 'TxtPcCopied').Text = 'That could not be copied. Read the details out instead.' }
+})
 (G 'BtnBack').Add_Click({ Go-Back })
 (G 'BtnClose').Add_Click({ Close-Window })
 $Win.Add_PreviewKeyDown({
@@ -1135,6 +1345,7 @@ function Build-Menu {
     Add-MenuItem 'Open Backed' { try { Show-Home } catch { Write-Log $_.Exception.Message } }
     Add-MenuItem 'Get help from John' { try { [void](Load-Status); Open-Help 'help' } catch { Write-Log $_.Exception.Message } }
     Add-MenuItem 'Is this a scam?' { try { [void](Load-Status); Open-Help 'scam' } catch { Write-Log $_.Exception.Message } }
+    Add-MenuItem 'Quick fixes' { try { [void](Load-Status); Open-Tools } catch { Write-Log $_.Exception.Message } }
     [void]$menu.Items.Add((New-Object Windows.Forms.ToolStripSeparator))
     $phone = Get-Phone
     if ($phone) { Add-MenuItem "Ring the shop: $phone" { try { [void](Load-Status); Update-Before; Show-Panel 'before'; $Win.Show(); Set-WindowPlace; [void]$Win.Activate() } catch { Write-Log $_.Exception.Message } } }

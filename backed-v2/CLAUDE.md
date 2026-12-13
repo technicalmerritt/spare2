@@ -35,4 +35,5 @@ These notes apply to every Claude Code session working in `backed-v2/`. Read the
 
 ## Security
 - No PIN or technician mode. These were removed on purpose.
-- Comet lookup stays a stub until John supplies the API token.
+- The Comet token and the Syncro API key live only in files on John's own machine, read by `server/comet-sync.ps1`. Never on a member's PC, never in the repo, never pasted into chat.
+- `server/comet-sync.ps1` changes nothing without `-Write`. It has not been run against the real Comet server or Syncro.

@@ -7,7 +7,7 @@
 - Record each result as pass, fail or not run.
 
 ## Already done (Linux, PowerShell 7)
-`tests/logic-tests.ps1`: 118 passed, 0 failed. This covers the status reader, request files, the
+`tests/logic-tests.ps1`: 167 passed, 0 failed. This covers the status reader, request files, the
 waiting list, the screenshot file naming, plain-text conversion, link checks, the tray's layout
 names, ASCII-only files, script 08 run with stubs, and script 13 parsing and being read-only. It
 does not cover anything below.
@@ -15,7 +15,7 @@ does not cover anything below.
 ## 0. First, on the test laptop (no Syncro needed)
 | # | Step | Expected | Result |
 |---|---|---|---|
-| 0.1 | `git pull`, then `powershell -ExecutionPolicy Bypass -File .\tests\logic-tests.ps1` | 118 passed, 0 failed on Windows PowerShell 5.1 | |
+| 0.1 | `git pull`, then `powershell -ExecutionPolicy Bypass -File .\tests\logic-tests.ps1` | 167 passed, 0 failed on Windows PowerShell 5.1 | |
 | 0.2 | `powershell -Sta -ExecutionPolicy Bypass -File .\tray\BackedTray.ps1 -Preview` | Window opens. Logo in the header and title bar. No error text in the console | |
 | 0.3 | In the preview, open "Get help from John" and "Is this a scam?" | Forms open. (Sending needs the Backed folder, so it may say it could not be sent) | |
 
@@ -94,9 +94,26 @@ does not cover anything below.
 | 6.1 | Sign out and in | Tray starts once | |
 | 6.2 | Old v1 `BackedTray.exe` | Removed once the v2 tray runs | |
 
+## 6a. Quick fixes and Backed Up (new)
+
+| # | Do this | Expect | Result |
+|---|---|---|---|
+| 6a.1 | `-Preview`, click **Quick fixes** | The screen in mock-up 10. Drive space and PC details filled in | |
+| 6a.2 | **Check now** with the internet working | "Checking", then a green "Your internet is working" within about 10 seconds | |
+| 6a.3 | Turn Wi-Fi off, **Check now** | Red box: not connected to Wi-Fi or a network cable | |
+| 6a.4 | **Open clean-up**, **Open updates** | Windows Storage and Windows Update screens open | |
+| 6a.5 | **Copy details**, paste into Notepad | The same lines as on screen | |
+| 6a.6 | **Restart now**, answer No | Nothing happens | |
+| 6a.7 | Right-click the tray icon | "Quick fixes" is in the menu and opens the screen | |
+| 6a.8 | `comet-sync.ps1` with no switches, on your own machine | Prints "Would write" lines. Nothing changes in Syncro | |
+| 6a.9 | `comet-sync.ps1 -OnlyPC LAPTOP-G2LH868V -Write` | "Comet backup" filled on that one computer. No other field changed | |
+| 6a.10 | After script 08 next runs on the laptop | Backups line shows the last backup date and space. During a backup: blue "Running now" | |
+
 ## 7. Not tested anywhere yet
 - This version on Windows PowerShell 5.1 (the earlier version passed 82 of 82 there; this one has only run on PowerShell 7).
 - The window, the logo drawing, the tray icon, the pop-up by the clock, the screen picture, "Restart now", and the tray restarting itself for a new file.
 - Real `Get-PhysicalDisk` and SMART values, real Event Log entries.
 - The real Syncro module: `Set-Asset-Field`, `Upload-File`, `Rmm-Alert` signatures.
-- The Comet lookup (stub). TM Toolset download (not built).
+- The Backed Up link (`server/comet-sync.ps1`) against the real Comet server and the real Syncro API. Only its sums and wording are tested, with made-up jobs.
+- Quick fixes on Windows: the internet check, the Storage and Windows Update buttons, Copy details.
+- TM Toolset download (not built).

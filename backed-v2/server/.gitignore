@@ -1,0 +1,4 @@
+# Real settings and keys never go in the repo
+comet-sync.config.json
+*.txt
+*.log

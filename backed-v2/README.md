@@ -1,6 +1,6 @@
 # Backed tray v2
 
-Status: built and logic-tested on Linux (PowerShell 7), 118 checks passing. **The window, the tray
+Status: built and logic-tested on Linux (PowerShell 7), 167 checks passing. **The window, the tray
 icon and everything Windows-only have not been run on Windows since this round of changes.** Test on
 LAPTOP-G2LH868V before anything goes near a member's PC. See `TEST-CHECKLIST.md`.
 
@@ -12,9 +12,10 @@ LAPTOP-G2LH868V before anything goes near a member's PC. See `TEST-CHECKLIST.md`
 | `syncro/08-tray-status-and-help.ps1` | Live script 08, reworked. Writes `status.ini`, makes tickets from help requests, installs the tray. |
 | `syncro/13-technician-checks.ps1` | On-demand checks for one PC: drive health, blue screens, network, antivirus. Read-only. Run from Syncro. |
 | `syncro/snippets/battery-band.ps1` | Battery grading from TM Toolset. Not used yet (see open decisions). |
-| `server/comet-sync.ps1` | Stub. Comet lookup, not built until the API token exists. |
+| `server/comet-sync.ps1` | Backed Up (Comet) link. Runs on John's own machine, never a member's PC. Written and logic-tested; **not yet run against the real Comet server or Syncro**. |
+| `server/comet-sync.config.example.json` | Settings template for the link. The real settings and key files stay out of the repo. |
 | `tests/logic-tests.ps1` | Automatic tests. |
-| `mockups/` | Panel mock-ups 1 to 9, with the real logo. Re-render with `node mockups/render.js`. |
+| `mockups/` | Panel mock-ups 1 to 11, with the real logo. Re-render with `node mockups/render.js`. |
 | `assets/` | Technical Merritt logo files (see below). |
 | `CUSTOM-FIELDS.md`, `SCRIPT-CHANGES.md`, `TEST-CHECKLIST.md` | Reference and test plan. |
 
@@ -68,8 +69,67 @@ tools when you need them.
 - **Customer portal link:** stored in `status.ini`, still not shown in the tray. Say if you want it in the menu.
 - **Screen picture default:** off. It could be on by default for scam checks.
 - **Tray status on the asset:** off (`$WriteTrayStatusToAsset = $false`). Turn on once the field exists.
-- **Comet lookup:** stub until you create the API token.
+- **Backed Up link:** needs the set-up steps below, and your go-ahead for the new Syncro field and variable.
+- **Backup day limits:** "Needs a look" after 4 days without a backup, "Action needed" after 14 (`$BackupWarnDays`, `$BackupAlertDays` in script 08). Change them if members' PCs are often off for longer.
+- **Fix my printer:** a fix that needs admin rights would have to be run by script 08 from a request file. Not built. Say if you want it.
 - **TM Toolset on the PC:** whether any of its checks can run without a screen, so they can be Syncro scripts.
+
+## Quick fixes (in the tray)
+
+A "Quick fixes" button on the home screen and in the right-click menu. Everything runs as the member
+and changes nothing on its own:
+
+| Fix | What it does |
+|---|---|
+| Check my internet | Tests the router, the internet and website look-up, and says in plain English which one is at fault. "Ask John about this" puts the result into a help request. |
+| Restart this PC | Asks first, then restarts after 10 seconds. |
+| Free up space | Shows how full the drive is. The button opens Windows' own Storage screen. The tray deletes nothing. |
+| Windows updates | Opens Windows Update. |
+| About this PC | PC name, Windows version, make and model, memory and network address, with a Copy button. |
+
+## Backed Up link (Comet)
+
+What the member sees on the Backups line (mock-up 11): the last backup's date and time, how much is
+stored and the limit, **"Backing up now"** while a backup is running, a warning after 4 days without a
+backup, and a red line after 14.
+
+How it gets there:
+
+1. `server/comet-sync.ps1` runs every 15 minutes on **your own always-on machine**. It reads accounts,
+   devices and jobs from your Comet server, and writes one line per PC into the Syncro asset field
+   "Comet backup".
+2. Script 08 on the member's PC reads that field (new variable `CometBackup`) and writes the Backups line.
+3. The tray shows it.
+
+The Comet token and the Syncro key live only in two files on your machine. Nothing secret goes to a
+member's PC, and the tray never talks to Comet.
+
+Matching is by PC name: a Comet device called `ANNE-LAPTOP` goes to the Syncro computer `ANNE-LAPTOP`.
+Where the names differ, or two devices share a name, add a line to `Map` in the config. A name that
+cannot be matched safely is skipped and listed in the log, never guessed.
+
+Set-up, in order (steps are also at the top of the script):
+
+1. Syncro: create the asset field **Comet backup** (text). On the **cloned** script 08, add the
+   variable `CometBackup` = `asset_custom_field_comet_backup`.
+2. Comet: create an admin API token. Syncro: create an API token that can list and edit assets only.
+3. Copy the script and the example config to a private folder on your machine, fill the config in,
+   and save each key as the only line of its own file.
+4. Run it with no switches. It changes nothing and prints what it would write. Check the lines.
+5. Run it with `-OnlyPC LAPTOP-G2LH868V -Write`. It writes that one PC, reads it back, and stops with
+   an error (after putting things back) if any other field on the computer changed.
+6. Schedule it every 15 minutes with `-Write`.
+
+Limits and things not proven:
+
+- **Not run against a real Comet server or the real Syncro API.** The Comet calls follow Comet's
+  published API pages, but those pages do not confirm that an API token works on the two job calls,
+  and I could not read the exact parameter tables for them. Step 4 will show this straight away.
+- "Backing up now" can lag by up to about 30 minutes (15 for the link, 15 for script 08), so a short
+  backup may start and finish without the tray ever showing it.
+- Stored space is for the whole Comet account, not one PC.
+- If the link stops running, "Backing up now" drops off after an hour, and the day count keeps going
+  from the last backup date, so a dead link shows up as a warning, not as a false "OK".
 
 ## Known limits
 
@@ -82,7 +142,7 @@ tools when you need them.
 ## Testing
 
 Run `powershell -ExecutionPolicy Bypass -File .\tests\logic-tests.ps1` from `backed-v2`.
-Last run on Linux (PowerShell 7): 118 passed, 0 failed. The earlier version passed 82 of 82 on
+Last run on Linux (PowerShell 7): 167 passed, 0 failed. The earlier version passed 82 of 82 on
 Windows PowerShell 5.1; this version has not been run there yet. The tests do not cover the window,
 the tray icon, the screen picture, the restart button, the scheduled task, or any real Syncro call.
 To look at the window without installing anything:
