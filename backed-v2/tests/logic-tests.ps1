@@ -205,10 +205,13 @@ function Invoke-Script08 {
     & $Setup $data
     $env:BT_DATA = $data
     $env:BT_LOG = Join-Path $dir 'calls.log'
-    $env:ProgramFiles = Join-Path $dir 'pf'
-    $env:SystemRoot = Join-Path $dir 'win'
+    # Redirect the script's Windows folders through test-only variables. Do NOT override
+    # $env:SystemRoot itself: on Windows, powershell.exe will not start without it.
+    $env:BT_PF = Join-Path $dir 'pf'
+    $env:BT_SYSROOT = Join-Path $dir 'win'
     foreach ($k in $Vars.Keys) { Set-Item -Path ("env:BT_" + $k) -Value ([string]$Vars[$k]) }
     $text = $s08Text.Replace("'C:\ProgramData\TechnicalMerritt\Backed'", '$env:BT_DATA')
+    $text = $text.Replace('$env:ProgramFiles', '$env:BT_PF').Replace('$env:SystemRoot', '$env:BT_SYSROOT')
     $wrapper = Join-Path $dir 'run08.ps1'
     [IO.File]::WriteAllText($wrapper, ($stubs + "`r`n" + $text), $Utf8NoBom)
     $out = & $exe -NoProfile -ExecutionPolicy Bypass -File $wrapper 2>&1
