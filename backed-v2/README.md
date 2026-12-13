@@ -137,7 +137,7 @@ Set-up, in order (steps are also at the top of the script):
 
 1. Syncro: create the asset field **Comet Backup** (text). On the **cloned** script 08, add the
    variable `CometBackup` = `asset_custom_field_comet_backup`.
-2. Comet: create an admin API token. Syncro: create an API token that can list and edit assets only.
+2. Comet: use the password of an admin account kept for this job (an API token also works, where the server offers them). Syncro: create an API token that can list and edit assets only.
 3. Copy the script and the example config to a private folder on your machine, fill the config in,
    and save each key as the only line of its own file.
 4. Run it with no switches. It changes nothing and prints what it would write. Check the lines.
@@ -155,6 +155,10 @@ Limits and things not proven:
 - Stored space is for the whole Comet account, not one PC.
 - If the link stops running, "Backing up now" drops off after an hour, and the day count keeps going
   from the last backup date, so a dead link shows up as a warning, not as a false "OK".
+
+Where it can run: any always-on Windows PC (Windows PowerShell 5.1), or PowerShell 7 on Linux, for
+example in a small virtual machine or container on a TrueNAS server. Use file paths that suit that
+machine in the config. Its sums are tested on PowerShell 7 on Linux; the live calls are not.
 
 ## Known limits
 

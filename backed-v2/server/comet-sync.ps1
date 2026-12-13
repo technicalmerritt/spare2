@@ -15,8 +15,9 @@
 .SETUP (once, on the machine that will run this)
   1. Copy comet-sync.ps1 and comet-sync.config.example.json to a folder only you can open,
      for example C:\TM\comet-sync. Rename the example to comet-sync.config.json and fill it in.
-  2. Comet: sign in to your Comet server as an admin and create an API token. Save it as the
-     only line of the file named in "CometTokenFile".
+  2. Comet: save the admin account's password (or an API token, if your Comet server offers
+     them) as the only line of the file named in "CometSecretFile". Use an admin account kept
+     for this job, without two-step sign-in, such as the one the install script uses.
   3. Syncro: Admin > API Tokens > New token, with permission to list and edit assets only.
      Save it as the only line of the file named in "SyncroKeyFile".
   4. Syncro: create the asset custom field "Comet Backup" (text) on the computer asset type.
@@ -170,21 +171,24 @@ if (-not (Test-Path -LiteralPath $ConfigPath)) { throw "Config file not found: $
 $cfg = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
 $script:LogFile = $cfg.LogFile
 $field = if ($cfg.FieldName) { [string]$cfg.FieldName } else { 'Comet Backup' }
-foreach ($need in 'CometUrl', 'CometAdminUser', 'CometTokenFile', 'SyncroSubdomain', 'SyncroKeyFile') {
+foreach ($need in 'CometUrl', 'CometAdminUser', 'SyncroSubdomain', 'SyncroKeyFile') {
     if (-not $cfg.$need) { throw "Config is missing '$need'." }
 }
+$cometSecretFile = if ($cfg.CometSecretFile) { $cfg.CometSecretFile } else { $cfg.CometTokenFile }
+if (-not $cometSecretFile) { throw "Config is missing 'CometSecretFile'." }
 if ($cfg.CometUrl -notmatch '^https://') { throw 'CometUrl must start with https://' }
 if ($cfg.SyncroSubdomain -notmatch '^[a-z0-9-]+$') { throw 'SyncroSubdomain is the first part of your Syncro address only, such as "technicalmerritt".' }
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$cometToken = Read-Secret $cfg.CometTokenFile 'Comet token'
+$cometSecret = Read-Secret $cometSecretFile 'Comet password'
 $syncroKey  = Read-Secret $cfg.SyncroKeyFile 'Syncro key'
 $cometBase  = ([string]$cfg.CometUrl).TrimEnd('/')
 $syncroBase = "https://$($cfg.SyncroSubdomain).syncromsp.com/api/v1"
 $now = Get-Date
 
 function Invoke-Comet([string]$Path, [hashtable]$Extra = @{}) {
-    $body = @{ Username = [string]$cfg.CometAdminUser; AuthType = 'Token'; Token = $cometToken } + $Extra
+    # Comet accepts either the account's password or an API token in the Password field.
+    $body = @{ Username = [string]$cfg.CometAdminUser; AuthType = 'Password'; Password = $cometSecret } + $Extra
     return Invoke-RestMethod -Method Post -Uri ($cometBase + $Path) -Body $body -TimeoutSec 120
 }
 function Invoke-Syncro([string]$Method, [string]$Path, $Body = $null) {

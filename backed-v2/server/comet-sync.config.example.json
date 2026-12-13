@@ -1,12 +1,12 @@
 {
   "CometUrl": "https://backup.example.co.uk",
-  "CometAdminUser": "admin",
-  "CometTokenFile": "C:\\TM\\comet-sync\\comet-token.txt",
+  "CometAdminUser": "syncro-installer",
+  "CometSecretFile": "C:\\TM\\comet-sync\\comet-secret.txt",
   "SyncroSubdomain": "yourshop",
   "SyncroKeyFile": "C:\\TM\\comet-sync\\syncro-key.txt",
   "FieldName": "Comet Backup",
   "LogFile": "C:\\TM\\comet-sync\\comet-sync.log",
   "Map": {
-    "EXAMPLE-PC-NAME": "comet-username-for-that-pc"
+    "LAPTOP-G2LH868V": "bu-36707185"
   }
 }
