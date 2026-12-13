@@ -38,6 +38,9 @@ $Sym = @{ Tick = [string][char]0x2713; Cross = [string][char]0x2715; Bang = '!';
           Chevron = [string][char]0x203A; Dash = [string][char]0x2013; Dot = [string][char]0x2022 }
 $StatusFile = Join-Path $tmp 'status.ini'
 $RequestDir = Join-Path $tmp 'requests'
+$UserDir    = Join-Path $tmp 'user'
+$LogFile    = Join-Path $UserDir 'tray.log'
+$SeenFile   = Join-Path $UserDir 'seen.txt'
 # Load the status, request functions from the real tray file (not copies).
 $a = $trayText.IndexOf('# ---- Status file'); $b = $trayText.IndexOf('# ---- Window layout')
 if ($a -lt 0 -or $b -le $a) { throw 'Could not find the status and request section in BackedTray.ps1' }
@@ -78,6 +81,9 @@ text=
 tip1=Hang up on remote-access calls.
 [beforering]
 line1=Opening hours: Monday to Friday 9am to 5pm.
+[explain]
+e1=Scam check|We look for remote-control programs.
+e2=Backups|A backup is a second copy of your files.
 '@
 [IO.File]::WriteAllText($StatusFile, $ini, $Unicode)
 $st = Read-Status
@@ -97,6 +103,38 @@ Check 'headline: alert wording' ((Get-Headline $st 'alert') -eq 'Action needed o
 Check 'levels: alert is Action needed, warn is Needs a look' ((Get-Style 'alert').Word -eq 'Action needed' -and (Get-Style 'warn').Word -eq 'Needs a look')
 Check 'levels: warn fill is amber #B45309' ((Get-Style 'warn').Fill -eq '#B45309')
 Check 'levels: alert fill is red #B42318' ((Get-Style 'alert').Fill -eq '#B42318')
+Check 'headline: no status yet says Still setting up' ((Get-Headline $st 'unknown') -eq 'Still setting up')
+
+# --- subtitle, order, explanations, links
+Check 'subtitle: tier that already says Backed is not doubled' ((Get-Subtitle $st) -eq ('Backed Complete membership ' + [char]0x2013 + ' Backed Test Customer'))
+$stShort = [ordered]@{ plan = [ordered]@{ tier = 'Home'; member = '' } }
+Check 'subtitle: short tier gets Backed in front' ((Get-Subtitle $stShort) -eq 'Backed Home membership')
+Check 'subtitle: no tier still reads well' ((Get-Subtitle ([ordered]@{})) -eq 'Backed membership')
+$mixed = @(
+    [pscustomobject]@{ State = 'ok';    Title = 'A'; Text = '' }
+    [pscustomobject]@{ State = 'warn';  Title = 'B'; Text = '' }
+    [pscustomobject]@{ State = 'ok';    Title = 'C'; Text = '' }
+    [pscustomobject]@{ State = 'alert'; Title = 'D'; Text = '' }
+    [pscustomobject]@{ State = 'warn';  Title = 'E'; Text = '' }
+)
+Check 'order: problems first, order kept inside each level' (((Sort-Checks $mixed) | ForEach-Object Title) -join '' -eq 'DBEAC')
+Check 'order: an empty list stays empty' ((Sort-Checks @()).Count -eq 0)
+Check 'explain: text found by the line title' ((Get-Explain $st 'Backups') -eq 'A backup is a second copy of your files.')
+Check 'explain: unknown title gives nothing' ((Get-Explain $st 'Nope') -eq '')
+Check 'tray tip: every state fits the 63-character limit' (@('alert', 'warn', 'ok', 'unknown' | Where-Object { (Get-TrayTip $_).Length -gt 63 }).Count -eq 0)
+Check 'links: https is allowed' (Test-SafeUrl 'https://technicalmerritt.com/book?x=1')
+Check 'links: http, files and commands are refused' (-not (Test-SafeUrl 'http://example.com') -and -not (Test-SafeUrl 'file:///C:/x.exe') -and -not (Test-SafeUrl 'https://a.com/" & calc') -and -not (Test-SafeUrl 'C:\Windows\System32\calc.exe') -and -not (Test-SafeUrl ''))
+Check 'links: UK mobile becomes a WhatsApp link' ((Get-WhatsAppUrl '07700 900123') -eq 'https://wa.me/447700900123' -and (Get-WhatsAppUrl '+44 7700 900123') -eq 'https://wa.me/447700900123')
+Check 'links: blank or odd WhatsApp number gives no link' ((Get-WhatsAppUrl '') -eq '' -and (Get-WhatsAppUrl 'ring us') -eq '')
+
+# --- plain-text conversion for requests
+$fancy = 'Caf' + [char]0x00E9 + ' bill ' + [char]0x00A3 + '50 ' + [char]0x201C + 'urgent' + [char]0x201D + ' it' + [char]0x2019 + 's ' + [char]0x2013 + ' ok' + [char]0x2026
+Check 'ascii: pound, accents and curly quotes become readable text' ((Convert-ToAscii $fancy) -eq 'Cafe bill GBP 50 "urgent" it''s - ok...') (Convert-ToAscii $fancy)
+
+# --- announcements are remembered per user
+Check 'seen: a new id has not been seen' (-not (Test-Seen 'm:abc'))
+Add-Seen 'm:abc'
+Check 'seen: after it is announced it is remembered' ((Test-Seen 'm:abc') -and -not (Test-Seen 'm:other'))
 
 # --- request file, written by the tray and read by script 08's rules
 $id = Send-Request -Kind 'help' -Urgency 'stopping' -Text ("Printer won't print " + [char]0x00E9 + "`tplease`r`nhelp")
@@ -113,6 +151,22 @@ Check 'request: scam- prefix for scam reports' ($scam.Count -eq 1)
 Check 'request: non-urgent says Urgent: no' ([IO.File]::ReadAllText($scam[0].FullName) -match '(?m)^Urgent: no')
 Check 'request: script 08 reads urgent flag the same way' ((([IO.File]::ReadAllText($files[0].FullName)) -match '(?m)^Urgent: yes'))
 Check 'request: script 08 scam test matches file name' ($scam[0].Name -like 'scam-*')
+Check 'request: reference is in the file, so John can see it on the ticket' ($body -match "(?m)^Reference: $id\s*$" -and $files[0].Name -like "*-$($id.ToLower()).txt")
+Check 'request: no picture unless asked' ($body -match '(?m)^Screenshot: no')
+
+# waiting list (what My requests shows before script 08 has collected them)
+$pend = Get-Pending
+Check 'pending: both waiting requests listed with kind and first line' ($pend.Count -eq 2 -and @($pend | Where-Object Kind -eq 'scam').Count -eq 1 -and @($pend | Where-Object { $_.Summary -eq 'Someone rang about a refund' }).Count -eq 1)
+Check 'pending: summary is the member''s first line, not a header' (@($pend | Where-Object { $_.Summary -match '^(Urgent|Sent|Reference)' }).Count -eq 0)
+
+# screenshot: the picture is written first, with the same name as the request
+$shotRef = Send-Request -Kind 'help' -Urgency 'today' -Text 'With a picture' -Capture { param($path) [IO.File]::WriteAllBytes($path, [byte[]](1, 2, 3)) }
+$shotTxt = @(Get-ChildItem $RequestDir -Filter ("*-" + $shotRef.ToLower() + ".txt"))
+Check 'screenshot: png has the same name as the txt (what script 08 looks for)' ($shotTxt.Count -eq 1 -and (Test-Path ([IO.Path]::ChangeExtension($shotTxt[0].FullName, '.png'))))
+Check 'screenshot: request says a picture went with it' ([IO.File]::ReadAllText($shotTxt[0].FullName) -match '(?m)^Screenshot: yes')
+$failRef = Send-Request -Kind 'help' -Urgency 'today' -Text 'Picture fails' -Capture { param($path) throw 'no screen' }
+$failTxt = @(Get-ChildItem $RequestDir -Filter ("*-" + $failRef.ToLower() + ".txt"))
+Check 'screenshot: if the picture fails the request still goes, without one' ($failTxt.Count -eq 1 -and [IO.File]::ReadAllText($failTxt[0].FullName) -match '(?m)^Screenshot: no' -and -not (Test-Path ([IO.Path]::ChangeExtension($failTxt[0].FullName, '.png'))))
 
 # --- no PIN and no technician mode: the tray has neither, and script 08 writes no pin file
 Check 'no pin: tray has no PIN code or PIN file' ($trayText -notmatch 'Test-Pin|pin\.json|PasswordBox')
@@ -128,6 +182,18 @@ Check 'start: -Help switch declared' ($trayText -match 'param\(\[switch\]\$Previ
 Check 'start: a second -Help launch gets its own window, other launches exit' ($trayText -match 'if \(-not \$Help\) \{ exit \}')
 Check 'no $TraySourceDir placeholder in tray or script 08' (($trayText + $s08Text) -notmatch 'TraySourceDir')
 Check 'no Syncro API key used in tray or script 08' (($trayText + $s08Text) -notmatch '(?i)api[_ ]?key|X-Api-Key|\$ApiKey')
+$trayCode = @($trayText -split "`n" | Where-Object { $_ -notmatch '^\s*#' -and $_ -match 'Syncro' })
+Check 'wording: members never see the word Syncro' ($trayCode.Count -eq 0) ($trayCode -join ' / ')
+Check 'logo: header draws the Technical Merritt mark, not a TM placeholder' ($trayText -match 'Data="\{MARKT\}"' -and $trayText -match '\$MarkEnv\s+=' -and $trayText -notmatch 'Text="TM"' -and $trayText -notmatch "DrawString\('TM'")
+Check 'logo: brand orange #FF6600 used' ($trayText -match 'Fill="#FF6600"')
+Check 'restart: the Restart line and the reminder both offer Restart now' (([regex]::Matches($trayText, 'Request-Restart')).Count -ge 3 -and $trayText -match 'shutdown\.exe')
+Check 'safety: errors are caught, not fatal' ($trayText -match 'add_DispatcherUnhandledException')
+Check 'layout: long lists scroll instead of running off the screen' ($trayText -match '<ScrollViewer' -and $trayText -match '\$Win\.MaxHeight')
+# the window layout must be well-formed XML with the logo paths filled in
+$xa = $trayText.IndexOf("`$Xaml = @'") ; $xb = $trayText.IndexOf("`n'@", $xa)
+$xamlText = $trayText.Substring($xa + 10, $xb - $xa - 10).Replace('{MARKT}', 'M 0 0').Replace('{MARKENV}', 'M 0 0')
+$xmlOk = $true; try { [void][xml]$xamlText } catch { $xmlOk = $false }
+Check 'xaml: the window layout is well-formed' $xmlOk
 
 # every x:Name used in code exists in the XAML
 $xamlNames = [regex]::Matches($trayText, 'x:Name="([A-Za-z0-9]+)"') | ForEach-Object { $_.Groups[1].Value }
@@ -192,7 +258,7 @@ $RemoteTools = $env:BT_REMOTE;  $Backup = $env:BT_BACKUP;   $LastUpdate = $env:B
 $Win11 = $env:BT_WIN11;         $DriveHealth = $env:BT_DRIVE; $BitLocker = $env:BT_BITLOCKER
 $Battery = $env:BT_BATTERY;     $Snapshot = ''; $Message = $env:BT_MESSAGE
 $Tier = $env:BT_TIER;           $Since = '01 Nov 2026'; $Renewal = '01 Nov 2027'
-$Devices = '4';                 $MemberName = 'Backed Test Customer'
+$Devices = $env:BT_DEVICES;     $MemberName = 'Backed Test Customer'
 $PortalLink = 'https://technicalmerritt.syncromsp.com/portal/x'
 '@
 
@@ -221,7 +287,7 @@ function Invoke-Script08 {
 $defaultVars = @{
     REMOTE = 'None'; UPDATE = 'Up to date (last installed 19 days ago)'; WIN11 = 'Already on Windows 11'
     DRIVE = 'Healthy'; BITLOCKER = 'Not encrypted (normal for many home PCs)'; BATTERY = '97%'
-    MESSAGE = 'We are closed on Monday 21 December.'; TIER = 'Backed Complete'
+    MESSAGE = 'We are closed on Monday 21 December.'; TIER = 'Backed Complete'; DEVICES = '4'
 }
 
 # Main scenario: the screenshot values, plus a mix of requests
@@ -257,7 +323,7 @@ Check 'run08: status.ini written as UTF-16 with BOM' ($bom -eq '255,254')
 $StatusFile = $mStatus
 $r = Read-Status
 Check 'run08: overall is warn' ((Get-Overall $r) -eq 'warn') ("overall=" + (Get-Val $r 'status' 'overall'))
-Check 'run08: no alert on this PC' (@(Get-Checks $r | Where-Object State -eq 'alert').Count -eq 0)
+Check 'run08: no alert on this PC' (@((Get-Checks $r) | Where-Object State -eq 'alert').Count -eq 0)
 $chk = @{}; foreach ($c in (Get-Checks $r)) { $chk[$c.Title] = $c }
 Check 'run08: scam check ok' ($chk['Scam check'].State -eq 'ok')
 Check 'run08: backups warn on the screenshot wording' ($chk['Backups'].State -eq 'warn')
@@ -277,6 +343,9 @@ Check 'run08: nudge banner shown while the PC has not restarted' ((Get-Val $r 'n
 Check 'run08: tips written' ((Get-Numbered $r 'tips' 'tip').Count -eq 2)
 Check 'run08: before-you-ring fills in tier and devices' ((Get-Val $r 'beforering' 'line2') -eq 'Your membership: Backed Complete. It covers 4 PCs.')
 Check 'run08: status has no technician section' (-not $r.Contains('technician'))
+Check 'run08: every line a member can see has an explanation' (@((Get-Checks $r) | Where-Object { -not (Get-Explain $r $_.Title) }).Count -eq 0) (((Get-Checks $r) | Where-Object { -not (Get-Explain $r $_.Title) } | ForEach-Object Title) -join ', ')
+$ico = [IO.File]::ReadAllBytes((Join-Path $main.Data 'backed.ico'))
+Check 'run08: logo icon written for the Start-menu shortcut (valid .ico, 4 sizes)' ($ico.Length -gt 500 -and ($ico[0..5] -join ',') -eq '0,0,1,0,4,0')
 Check 'run08: no pin file written' (-not (Test-Path (Join-Path $main.Data 'pin.json')))
 # script 13 (on-demand technician checks, run from Syncro): parses, and only reads
 $s13 = [IO.File]::ReadAllText((Join-Path $here 'syncro\13-technician-checks.ps1'), [Text.Encoding]::UTF8)
@@ -306,6 +375,7 @@ $healthyVars = @{} + $defaultVars
 $healthyVars['BACKUP'] = 'Last backup 12 Dec 2026, 03:10. 42 GB stored of 250 GB.'
 $healthyVars['MESSAGE'] = ''
 $healthyVars['BATTERY'] = '60%'
+$healthyVars['DEVICES'] = ''
 $ok = Invoke-Script08 -Name 'healthy' -Vars $healthyVars -Setup {
     param($data)
     New-Item -ItemType Directory -Path (Join-Path $data 'requests') -Force | Out-Null
@@ -315,9 +385,10 @@ $h = Read-Status
 Check 'run08 healthy: backups ok with a real backup line' (((Get-Checks $h) | Where-Object Title -eq 'Backups').State -eq 'ok')
 Check 'run08 healthy: battery at exactly 60% is not a warning (rule is below 60)' (((Get-Checks $h) | Where-Object Title -eq 'Battery').State -eq 'ok')
 Check 'run08 healthy: message blank means no message banner' ((Get-Val $h 'message' 'id') -eq '')
-Check 'run08 healthy: no restart row without restart.json' (@(Get-Checks $h | Where-Object Title -eq 'Restart').Count -eq 0)
+Check 'run08 healthy: no restart row without restart.json' (@((Get-Checks $h) | Where-Object Title -eq 'Restart').Count -eq 0)
 Check 'run08 healthy: overall ok when nothing needs a look' ((Get-Overall $h) -eq 'ok') ("overall=" + (Get-Val $h 'status' 'overall'))
 Check 'run08 healthy: no request history yet' ((Get-Numbered $h 'history' 'h').Count -eq 0)
+Check 'run08 healthy: blank Devices field still reads properly' ((Get-Val $h 'beforering' 'line2') -eq 'Your membership: Backed Complete. It covers your PCs.') (Get-Val $h 'beforering' 'line2')
 
 Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 Write-Output ''

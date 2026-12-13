@@ -16,6 +16,13 @@ before it goes into a test run.
   retires the old v1 `BackedTray.exe` only once the new tray is running.
 - Sent-request folder: Users are removed from the ACL (they could otherwise change sent files).
 - Optional `Set-Asset-Field 'Tray status'`, off by default.
+- Adds an `[explain]` section: the plain-English text the tray shows when a member opens a line.
+  The wording is in `$Explain` at the top of the script, keyed by the line's title.
+- Writes `backed.ico` (the Technical Merritt mark, held in the script as text) to the Backed folder
+  and uses it as the Start-menu shortcut's icon. The shortcut is refreshed when its arguments or icon are out of date.
+- "It covers {Devices} PCs" reads "It covers your PCs" when the Devices field is empty.
+- Request files from the tray now carry two more header lines, `Reference:` and `Screenshot:`.
+  Script 08 needs no change for these: the whole file already goes into the ticket's first comment.
 
 ## Script 02 (battery)
 

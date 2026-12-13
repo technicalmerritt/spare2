@@ -7,9 +7,17 @@
 - Record each result as pass, fail or not run.
 
 ## Already done (Linux, PowerShell 7)
-`tests/logic-tests.ps1`: 82 passed, 0 failed. This covers the status reader, request files, the
-tray's layout names, ASCII-only files, script 08 run with stubs, and script 13 parsing and being
-read-only. It does not cover anything below.
+`tests/logic-tests.ps1`: 115 passed, 0 failed. This covers the status reader, request files, the
+waiting list, the screenshot file naming, plain-text conversion, link checks, the tray's layout
+names, ASCII-only files, script 08 run with stubs, and script 13 parsing and being read-only. It
+does not cover anything below.
+
+## 0. First, on the test laptop (no Syncro needed)
+| # | Step | Expected | Result |
+|---|---|---|---|
+| 0.1 | `git pull`, then `powershell -ExecutionPolicy Bypass -File .\tests\logic-tests.ps1` | 115 passed, 0 failed on Windows PowerShell 5.1 | |
+| 0.2 | `powershell -Sta -ExecutionPolicy Bypass -File .\tray\BackedTray.ps1 -Preview` | Window opens. Logo in the header and title bar. No error text in the console | |
+| 0.3 | In the preview, open "Get help from John" and "Is this a scam?" | Forms open. (Sending needs the Backed folder, so it may say it could not be sent) | |
 
 ## 1. Set up
 | # | Step | Expected | Result |
@@ -22,25 +30,32 @@ read-only. It does not cover anything below.
 | # | Step | Expected | Result |
 |---|---|---|---|
 | 2.1 | `status.ini` first two bytes | FF FE (UTF-16 with BOM) | |
-| 2.2 | Sections present | `[plan]`, `[status]`, `[checks]`, `[history]`, `[message]`, `[nudge]`, `[tips]`, `[beforering]`. **No** `[technician]` | |
+| 2.2 | Sections present | `[plan]`, `[status]`, `[checks]`, `[history]`, `[message]`, `[nudge]`, `[tips]`, `[beforering]`, `[explain]`. **No** `[technician]` | |
 | 2.3 | No `pin.json` in the Backed folder | Not present | |
 | 2.4 | ACLs: Backed folder (Users read), `requests` (Users modify), `requests\sent` (SYSTEM and Admins only) | As stated | |
 | 2.5 | Scheduled task `Backed by Technical Merritt - tray` | Runs the tray at sign-in for BUILTIN\Users | |
-| 2.6 | Start-menu "Get help from Technical Merritt" | Arguments end with `-Help` | |
+| 2.6 | Start-menu "Get help from Technical Merritt" | Arguments end with `-Help`. Shows the Technical Merritt icon (`backed.ico` is in the Backed folder) | |
 | 2.7 | Second run of script 08 | One task, one shortcut, no duplicates | |
 
 ## 3. Tray (sign in as a test member)
 | # | Step | Expected | Result |
 |---|---|---|---|
-| 3.1 | Tray icon by the clock; left-click | Window opens, Segoe UI | |
-| 3.2 | Headline and rows | Match `status.ini` | |
+| 3.1 | Tray icon by the clock; left-click | Icon is the Technical Merritt mark with a coloured dot. Window opens just above the clock, Segoe UI | |
+| 3.1a | Hover over the icon | "Backed by Technical Merritt: all good" (or the current state) | |
+| 3.1b | Right-click the icon | Open, Get help, Is this a scam?, Ring the shop, website, Close Backed for now. Menu closes when you click away | |
+| 3.2 | Headline and rows | Match `status.ini`. Problems are listed first | |
+| 3.2a | Click a line | Opens with a plain-English explanation; the arrow turns. Click again to close | |
+| 3.2b | Restart line, "Restart now" | Asks first. "No" does nothing. "Yes" restarts the PC after about 10 seconds | |
+| 3.2c | Small screen (or many lines) | The list scrolls; the window never runs off the screen | |
 | 3.3 | Backups row when not backed up | Amber, "Needs a look" | |
 | 3.4 | Click a row; "Ask John about this" | Detail shows; help form opens with the text filled in | |
 | 3.5 | Tips | Two tips shown | |
 | 3.6 | "Your membership covers N devices" | N from the Devices field | |
 | 3.7 | "Before you ring" | Three lines, `{Tier}` and `{Devices}` filled in, phone 01923 549008 | |
-| 3.8 | Message banner (set a message) | Shows, text matches | |
-| 3.9 | Restart banner (script 11 reminder) | Shows until the PC restarts | |
+| 3.8 | Message banner (set a message) | Shows, text matches. A pop-up by the clock announces it once; clicking it opens the window | |
+| 3.9 | Restart banner (script 11 reminder) | Shows until the PC restarts, with a "Restart now" button. Announced by the clock once | |
+| 3.9a | Esc key | Goes back a screen, or closes the window from the home screen | |
+| 3.9b | Change `BackedTray.ps1` on the PC (new required file) with the window closed | Within about two minutes the tray restarts itself with the new file | |
 | 3.10 | Close, then left-click again | Reopens; tray keeps running | |
 | 3.11 | No technician options anywhere | No PIN, no technician panel, no Shift-right-click entry | |
 
@@ -49,14 +64,18 @@ read-only. It does not cover anything below.
 |---|---|---|---|
 | 4.1 | Help form, empty text | "Tell us what is going on, in a sentence or two." | |
 | 4.2 | Text but no urgency | "Choose how urgent it is." | |
-| 4.3 | "It's stopping me working" | Amber shop line with 01923 549008; request sent | |
-| 4.4 | Request file | `help-…txt` in `requests\` with `Urgent: yes` and `---` | |
+| 4.3 | "It's stopping me working" | Amber shop line with 01923 549008; request sent; "Sent to John" screen with the shop number and a reference | |
+| 4.4 | Request file | `help-…txt` in `requests\` with `Urgent: yes`, `Reference:`, `Screenshot:` and `---` | |
 | 4.5 | Script 08 next run | Ticket "Backed URGENT: …"; comment hidden=false, no email | |
-| 4.6 | Screenshot | Not built in the tray. Test by placing a `.png` with the same name by hand; `Upload-File` should run | |
-| 4.7 | "Is this a scam?" | `scam-…txt`; ticket "Backed: possible scam - ring … now" | |
+| 4.6 | Tick "Include a picture of my screen", then send | The window hides briefly. A `.png` with the same name as the `.txt` appears in `requests\`. The picture shows the screen without the Backed window | |
+| 4.6a | Script 08 next run after 4.6 | `Upload-File` attaches the picture to the computer's record | |
+| 4.7 | "Is this a scam?" (home screen button, and the right-click menu) | Red advice box, no urgency question. `scam-…txt`; ticket "Backed: possible scam - ring … now" | |
+| 4.7a | A request with a pound sign, accents and curly quotes | Arrives readable: "GBP", plain letters, straight quotes | |
 | 4.8 | Ticket creation fails (Syncro unavailable) | Alert raised with the member's words | |
-| 4.9 | My requests | Date, kind, ticket, summary; newest first | |
-| 4.10 | "Add Backed Up" on the Backups row | Request sent: "Please add Backed Up to this PC." | |
+| 4.9 | My requests | Requests still waiting say "on its way to John"; sent ones say "with John" and the ticket number; newest first | |
+| 4.9a | Leave a request unsent for 30 minutes (stop the cloned script 08) | My requests shows the amber "has not reached John yet" note with the shop number | |
+| 4.10 | "Add Backed Up" on the Backups row | Asks first. "Yes" sends "Please add Backed Up to this PC." once; a second click says you have already asked | |
+| 4.10a | "Add a device" | Same: asks first, sends once | |
 | 4.11 | Start-menu "Get help" while the tray runs | Help window opens; closing it leaves the tray running | |
 
 ## 5. Script 13 (technician checks, run from Syncro on the test PC)
@@ -76,7 +95,8 @@ read-only. It does not cover anything below.
 | 6.2 | Old v1 `BackedTray.exe` | Removed once the v2 tray runs | |
 
 ## 7. Not tested anywhere yet
-- Windows PowerShell 5.1 (the automatic tests ran on PowerShell 7).
+- This version on Windows PowerShell 5.1 (the earlier version passed 82 of 82 there; this one has only run on PowerShell 7).
+- The window, the logo drawing, the tray icon, the pop-up by the clock, the screen picture, "Restart now", and the tray restarting itself for a new file.
 - Real `Get-PhysicalDisk` and SMART values, real Event Log entries.
 - The real Syncro module: `Set-Asset-Field`, `Upload-File`, `Rmm-Alert` signatures.
-- The Comet lookup (stub). Screenshot capture (not built). TM Toolset download (not built).
+- The Comet lookup (stub). TM Toolset download (not built).

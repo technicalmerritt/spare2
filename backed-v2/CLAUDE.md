@@ -3,20 +3,23 @@
 These notes apply to every Claude Code session working in `backed-v2/`. Read them before starting.
 
 ## Branding
-- Technical Merritt logo files (committed, use these, do not ask again):
-  - `backed-v2/assets/technical-merritt-logo-set.svg`: full logo with wordmark.
-  - `backed-v2/assets/technical-merritt-light-nobox.svg`: mark only, no wordmark.
-- The tray needs PNG and ICO, not SVG. Make them from the SVG and commit them under `backed-v2/assets/`.
-- The current "TM" circle in the tray is a placeholder. Replace it with the logo once the header choice is confirmed.
+- Technical Merritt logo files are committed in `backed-v2/assets/`. Use these; do not ask for them again.
+  - `technical-merritt-light-nobox.svg`: full logo, black wording, for light backgrounds.
+  - `technical-merritt-logo-set.svg`: full logo, white wording, for dark backgrounds. Crop out the stray word "Body".
+  - `technical-merritt-mark.svg`, `technical-merritt-mark-256.png`, `backed.ico`: the mark alone.
+- Brand colours: orange `#FF6600`, black, and navy `#193661` for the tray header.
+- The tray draws the mark from vector paths in `BackedTray.ps1` (`$MarkT`, `$MarkEnv`). No image file is delivered to members.
 - Do not use the Oaklands logos in `tm-toolset` (`logo-oaklands.svg`, etc.). They belong to another business.
 
 ## Git
 - Work on branch `tm/kind-newton-b37vgx` only.
 - Do not create a pull request unless asked.
-- Commit footers:
-  - `Co-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>`
-  - `Claude-Session: https://claude.ai/code/session_01Fw4gv8vpPLQfVFnnaJnqrE`
-- Do not put model identifiers in code, comments, commit messages or PR text.
+- Use the commit attribution lines the session gives you.
+- Do not put model identifiers in code, comments or documents.
+
+## Checks before committing
+- Run `tests/logic-tests.ps1` (all must pass) and re-render `mockups/` with `node mockups/render.js` if the look changed.
+- Nothing here can run the WPF window. Say plainly what was not tested on Windows.
 
 ## Syncro and live systems
 - Nothing in Syncro changes without John's explicit approval, including policies and scripts.

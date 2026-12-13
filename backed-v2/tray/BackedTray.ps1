@@ -6,6 +6,8 @@
 # UTF-8 .txt files in requests\, which script 08 turns into Syncro tickets. The tray never
 # holds a Syncro key, and it has no technician mode: technician work is done from Syncro.
 #
+# Logo: the Technical Merritt mark is drawn from the two paths below (taken from
+# assets/technical-merritt-mark.svg), so no image file is delivered.
 # Font: Segoe UI throughout (ships with Windows 10 and 11). No font file is needed.
 # ASCII ONLY: symbols are written as [char] codes, because Windows PowerShell 5.1 reads a
 # UTF-8 file without a BOM as ANSI.
@@ -16,9 +18,13 @@
 param([switch]$Preview, [switch]$Help)
 
 $ErrorActionPreference = 'Stop'
-if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA' -and -not $Preview) {
-    $extra = if ($Help) { ' -Help' } else { '' }
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -Sta -WindowStyle Hidden -File $PSCommandPath $extra.Trim()
+$PsExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
+    # WPF needs an STA thread. Start again with -Sta and let this copy end.
+    $relaunch = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Sta', '-WindowStyle', 'Hidden', '-File', ('"' + $PSCommandPath + '"'))
+    if ($Preview) { $relaunch += '-Preview' }
+    if ($Help)    { $relaunch += '-Help' }
+    Start-Process -FilePath $PsExe -ArgumentList $relaunch
     exit
 }
 
@@ -28,6 +34,10 @@ $DataDir    = 'C:\ProgramData\TechnicalMerritt\Backed'
 $StatusFile = Join-Path $DataDir 'status.ini'
 $RequestDir = Join-Path $DataDir 'requests'
 $Utf8NoBom  = New-Object System.Text.UTF8Encoding $false
+# The member's own notes: a log of errors and the list of messages already announced.
+$UserDir    = Join-Path $env:LOCALAPPDATA 'TechnicalMerritt\Backed'
+$LogFile    = Join-Path $UserDir 'tray.log'
+$SeenFile   = Join-Path $UserDir 'seen.txt'
 
 $Sym = @{
     Tick    = [string][char]0x2713
@@ -37,6 +47,19 @@ $Sym = @{
     Chevron = [string][char]0x203A
     Dash    = [string][char]0x2013
     Dot     = [string][char]0x2022
+}
+
+# Technical Merritt mark: the "T" and the envelope, in the logo's own coordinates.
+$MarkT   = 'M 216.3 418 L 72.2 418 C 64.5 418 60.8 427.4 66.4 432.6 L 91.1 455.6 C 92.7 457.1 94.8 457.9 96.9 457.9 L 186.7 457.9 C 191.3 457.9 195.1 461.6 195.2 466.3 L 195.8 557.6 C 195.8 559.6 196.4 561.4 197.6 562.9 L 209.7 577.7 C 213.1 581.8 219.4 581.8 222.8 577.7 L 234.8 562.9 C 236.1 561.4 236.7 559.6 236.7 557.6 L 237.3 466.3 C 237.4 461.6 241.2 457.9 245.8 457.9 L 335.6 457.9 C 337.7 457.9 339.8 457.1 341.3 455.6 L 366.1 432.6 C 371.7 427.4 367.9 418 360.3 418 Z'
+$MarkEnv = 'M 366.1 463.4 L 222.4 606.7 C 219 610 213.6 610 210.2 606.7 L 66.5 463.4 C 61.1 458 51.8 461.8 51.8 469.4 L 50.8 669.1 C 50.8 673.8 54.7 677.7 59.4 677.7 L 373.1 677.7 C 377.9 677.7 381.7 673.8 381.7 669.1 L 380.7 469.4 C 380.7 461.8 371.5 458.1 366 463.4 Z'
+
+function Write-Log {
+    param([string]$Text)
+    try {
+        if (-not (Test-Path -LiteralPath $UserDir)) { New-Item -ItemType Directory -Path $UserDir -Force | Out-Null }
+        if ((Test-Path -LiteralPath $LogFile) -and (Get-Item -LiteralPath $LogFile).Length -gt 200kb) { Remove-Item -LiteralPath $LogFile -Force }
+        Add-Content -LiteralPath $LogFile -Value ((Get-Date).ToString('yyyy-MM-dd HH:mm:ss') + '  ' + $Text) -Encoding UTF8
+    } catch { }
 }
 
 # ---- Status file (the live format written by script 08) ----------------------------
@@ -99,6 +122,27 @@ function Get-Checks {
     return ,$items
 }
 
+# Problems first: action needed, then needs a look, then information, then OK.
+# The order inside each level stays as script 08 wrote it.
+function Sort-Checks {
+    param($Items)
+    $out = @()
+    foreach ($rank in 3, 2, 1, 0) {
+        foreach ($it in @($Items)) { if ((Get-Style $it.State).Rank -eq $rank) { $out += $it } }
+    }
+    return ,$out
+}
+
+# Plain-English "what this check is" text, from the [explain] section: eN = "Title|text"
+function Get-Explain {
+    param($S, [string]$Title)
+    foreach ($v in (Get-Numbered $S 'explain' 'e')) {
+        $p = $v -split '\|', 2
+        if ($p.Count -eq 2 -and $p[0] -eq $Title) { return $p[1] }
+    }
+    return ''
+}
+
 function Get-Overall {
     param($S)
     $o = (Get-Val $S 'status' 'overall' 'unknown').ToLowerInvariant()
@@ -112,7 +156,28 @@ function Get-Headline {
         'alert'   { return 'Action needed on this PC' }
         'warn'    { return 'Something needs a look' }
         'ok'      { return 'All good' }
-        default   { return 'Backed is not set up on this PC yet. Ask John to check it.' }
+        default   { return 'Still setting up' }
+    }
+}
+
+# The line under the title: "Backed Complete membership - Mrs Example"
+function Get-Subtitle {
+    param($S)
+    $tier   = (Get-Val $S 'plan' 'tier' '').Trim()
+    $member = (Get-Val $S 'plan' 'member' '').Trim()
+    $plan = if (-not $tier) { 'Backed membership' } elseif ($tier -match '^Backed\b') { "$tier membership" } else { "Backed $tier membership" }
+    if ($member) { return ($plan + ' ' + $Sym.Dash + ' ' + $member) }
+    return $plan
+}
+
+# Text for the tray icon's tooltip (Windows allows 63 characters)
+function Get-TrayTip {
+    param([string]$Overall)
+    switch ($Overall) {
+        'alert' { return 'Backed by Technical Merritt: action needed' }
+        'warn'  { return 'Backed by Technical Merritt: something needs a look' }
+        'ok'    { return 'Backed by Technical Merritt: all good' }
+        default { return 'Backed by Technical Merritt' }
     }
 }
 
@@ -126,17 +191,49 @@ function Get-DotColour {
     }
 }
 
+# Only https links from status.ini are ever opened.
+function Test-SafeUrl {
+    param([string]$Url)
+    return [bool]($Url -match '^https://[A-Za-z0-9][A-Za-z0-9.-]*(:\d+)?(/[^\s"<>]*)?$')
+}
+
+# A UK mobile number as a WhatsApp link: "07700 900123" becomes https://wa.me/447700900123
+function Get-WhatsAppUrl {
+    param([string]$Number)
+    $d = ($Number + '') -replace '[^\d+]', ''
+    if ($d -match '^\+(\d{8,15})$') { return "https://wa.me/$($Matches[1])" }
+    if ($d -match '^0(\d{9,10})$')  { return "https://wa.me/44$($Matches[1])" }
+    return ''
+}
+
+# Requests are kept to plain ASCII so nothing is garbled on the way into Syncro. Common
+# symbols are swapped for words first, and accents are dropped (e-acute becomes e).
+function Convert-ToAscii {
+    param([string]$Text)
+    $t = [string]$Text
+    $swap = @{ 0x00A3 = 'GBP '; 0x20AC = 'EUR '; 0x2018 = "'"; 0x2019 = "'"; 0x201C = '"'; 0x201D = '"'
+               0x2013 = '-'; 0x2014 = '-'; 0x2026 = '...'; 0x00A0 = ' '; 0x2022 = '*' }
+    foreach ($k in $swap.Keys) { $t = $t.Replace([string][char]$k, $swap[$k]) }
+    # Accented Latin letters (character codes 192 to 255) and the plain letter each one becomes.
+    $plain = 'AAAAAAACEEEEIIIIDNOOOOOxOUUUUY saaaaaaaceeeeiiiidnooooo/ouuuuy y'
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($ch in $t.ToCharArray()) {
+        $c = [int]$ch
+        if (($c -ge 32 -and $c -le 126) -or $ch -eq "`n" -or $ch -eq "`r") { [void]$sb.Append($ch) }
+        elseif ($c -ge 192 -and $c -le 255) { [void]$sb.Append($plain[$c - 192]) }
+        else { [void]$sb.Append(' ') }
+    }
+    return $sb.ToString()
+}
+
 # ---- Requests (the live file format: Urgent line, ---, then the member's words) -----
 # scam-*.txt is a scam request. help-*.txt is everything else. Script 08 reads both.
+# -Capture is a script block that saves a screenshot to the path it is given. Script 08
+# looks for a .png with the same name as the .txt, so the picture is written first.
 function Send-Request {
-    param([string]$Kind, [string]$Urgency = '', [string]$Text)
+    param([string]$Kind, [string]$Urgency = '', [string]$Text, [scriptblock]$Capture)
     if (-not (Test-Path -LiteralPath $RequestDir)) { New-Item -ItemType Directory -Path $RequestDir -Force | Out-Null }
-    $clean = New-Object System.Text.StringBuilder
-    foreach ($ch in ([string]$Text).ToCharArray()) {
-        $c = [int]$ch
-        if (($c -ge 32 -and $c -le 126) -or $ch -eq "`n" -or $ch -eq "`r") { [void]$clean.Append($ch) } else { [void]$clean.Append(' ') }
-    }
-    $body = $clean.ToString().Trim()
+    $body = (Convert-ToAscii $Text).Trim()
     if ($body.Length -gt 2000) { $body = $body.Substring(0, 2000) }
     $urgentLine = if ($Urgency -eq 'stopping') { 'yes' } else { 'no' }
     $label = switch ($Urgency) {
@@ -146,30 +243,80 @@ function Send-Request {
         default    { 'Not stated' }
     }
     $prefix = if ($Kind -eq 'scam') { 'scam' } else { 'help' }
-    $ref = ([guid]::NewGuid().ToString('N')).Substring(0, 6)
-    $name = '{0}-{1}-{2}.txt' -f $prefix, (Get-Date).ToString('yyyyMMdd-HHmmss'), $ref
-    $final = Join-Path $RequestDir $name
+    $ref = ([guid]::NewGuid().ToString('N')).Substring(0, 6).ToUpper()
+    $name = '{0}-{1}-{2}' -f $prefix, (Get-Date).ToString('yyyyMMdd-HHmmss'), $ref.ToLower()
+    $final = Join-Path $RequestDir ($name + '.txt')
     $tmp   = "$final.tmp"
-    $content = "Urgent: $urgentLine`r`nUrgency: $label`r`nSent: " + (Get-Date).ToString('d MMM yyyy HH:mm') + "`r`n---`r`n$body`r`n"
+    $shot = 'no'
+    if ($Capture) {
+        $png = Join-Path $RequestDir ($name + '.png')
+        try { & $Capture $png; if (Test-Path -LiteralPath $png) { $shot = 'yes' } }
+        catch { Remove-Item -LiteralPath $png -Force -ErrorAction SilentlyContinue }
+    }
+    $content = "Urgent: $urgentLine`r`nUrgency: $label`r`nSent: " + (Get-Date).ToString('d MMM yyyy HH:mm') +
+               "`r`nReference: $ref`r`nScreenshot: $shot`r`n---`r`n$body`r`n"
     [IO.File]::WriteAllText($tmp, $content, $Utf8NoBom)
     Move-Item -LiteralPath $tmp -Destination $final -Force
-    return $ref.ToUpper()
+    return $ref
+}
+
+# Requests still waiting in requests\ for script 08 (it runs every 15 minutes while online).
+function Get-Pending {
+    $out = @()
+    if (-not (Test-Path -LiteralPath $RequestDir)) { return ,$out }
+    foreach ($f in @(Get-ChildItem -LiteralPath $RequestDir -Filter '*.txt' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)) {
+        try { $raw = [IO.File]::ReadAllText($f.FullName, [Text.Encoding]::UTF8) } catch { continue }
+        $when = if ($raw -match '(?m)^Sent: (.+?)\s*$') { $Matches[1] } else { $f.LastWriteTime.ToString('d MMM yyyy HH:mm') }
+        $desc = ($raw -split "(?m)^---\s*$", 2)[-1].Trim()
+        $summary = (($desc -split "`r?`n")[0]).Trim()
+        if ($summary.Length -gt 60) { $summary = $summary.Substring(0, 57) + '...' }
+        $out += [pscustomobject]@{
+            Kind    = if ($f.Name -like 'scam-*') { 'scam' } else { 'help' }
+            When    = $when
+            Summary = $summary
+            Minutes = [int][Math]::Floor(((Get-Date) - $f.LastWriteTime).TotalMinutes)
+        }
+    }
+    return ,$out
+}
+
+# Messages and reminders are announced by the clock once each. The ids are kept per user.
+function Test-Seen {
+    param([string]$Id)
+    if (-not (Test-Path -LiteralPath $SeenFile)) { return $false }
+    try { return [bool](@(Get-Content -LiteralPath $SeenFile -ErrorAction Stop) -contains $Id) } catch { return $false }
+}
+function Add-Seen {
+    param([string]$Id)
+    try {
+        if (-not (Test-Path -LiteralPath $UserDir)) { New-Item -ItemType Directory -Path $UserDir -Force | Out-Null }
+        $keep = @()
+        if (Test-Path -LiteralPath $SeenFile) { $keep = @(Get-Content -LiteralPath $SeenFile | Select-Object -Last 40) }
+        Set-Content -LiteralPath $SeenFile -Value (@($keep) + $Id) -Encoding UTF8
+    } catch { }
 }
 
 # ---- Window layout ------------------------------------------------------------------
-# Segoe UI throughout. Look approved from backed-v2/mockups/panel-1 to panel-6.
+# Segoe UI throughout. Navy and the logo's orange. See backed-v2/mockups.
 $Xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Backed by Technical Merritt" Width="667" SizeToContent="Height"
-        ResizeMode="NoResize" ShowInTaskbar="False" WindowStartupLocation="CenterScreen"
-        FontFamily="Segoe UI" FontSize="13" Background="White" Foreground="#1A202C">
+        ResizeMode="NoResize" ShowInTaskbar="True" WindowStartupLocation="CenterScreen"
+        FontFamily="Segoe UI" FontSize="14" Background="White" Foreground="#1A202C">
   <DockPanel>
-    <Border DockPanel.Dock="Top" Background="#193661" BorderBrush="#F26419" BorderThickness="0,0,0,4" Padding="20,14">
+    <Border DockPanel.Dock="Top" Background="#193661" BorderBrush="#FF6600" BorderThickness="0,0,0,4" Padding="20,14">
       <StackPanel Orientation="Horizontal">
-        <Border Width="44" Height="44" CornerRadius="22" Background="#F26419" Margin="0,0,14,0">
-          <TextBlock Text="TM" Foreground="#193661" FontWeight="Bold" FontSize="15" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-        </Border>
+        <Viewbox Width="50" Height="46" Margin="0,0,14,0">
+          <Canvas Width="432.6" Height="399.2">
+            <Canvas>
+              <Canvas.RenderTransform><TranslateTransform X="0" Y="-347.3"/></Canvas.RenderTransform>
+              <Rectangle Canvas.Left="0.72" Canvas.Top="347.94" Width="431.09" Height="397.91" RadiusX="50" RadiusY="50" Fill="#FF6600" Stroke="Black" StrokeThickness="14.2"/>
+              <Path Fill="Black" Data="{MARKT}"/>
+              <Path Fill="Black" Data="{MARKENV}"/>
+            </Canvas>
+          </Canvas>
+        </Viewbox>
         <StackPanel VerticalAlignment="Center">
           <TextBlock Text="Backed by Technical Merritt" Foreground="White" FontSize="20" FontWeight="Bold"/>
           <TextBlock x:Name="TxtSubtitle" Text="" Foreground="#C9D6EA" FontSize="13"/>
@@ -184,25 +331,28 @@ $Xaml = @'
         </StackPanel>
         <StackPanel x:Name="FooterHomeLeft" Orientation="Horizontal">
           <Button x:Name="BtnHelp" Content="Get help from John" Padding="16,7" Background="White" BorderBrush="#2B6CB0" Foreground="#193661" FontWeight="SemiBold"/>
+          <Button x:Name="BtnScamHome" Content="Is this a scam?" Padding="16,7" Margin="10,0,0,0" Background="White" BorderBrush="#B42318" Foreground="#7A1A12" FontWeight="SemiBold"/>
           <Button x:Name="BtnMyRequests" Content="My requests" Padding="14,7" Margin="10,0,0,0" Background="White" BorderBrush="#CBD5E0"/>
         </StackPanel>
         <Button x:Name="BtnBack" Content="Back" Padding="18,7" MinWidth="90" HorizontalAlignment="Left" Visibility="Collapsed"/>
       </DockPanel>
     </Border>
 
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
     <Grid>
       <!-- Home -->
       <StackPanel x:Name="PanelHome" Margin="20,14">
         <DockPanel>
           <TextBlock x:Name="TxtChecked" DockPanel.Dock="Right" Foreground="#4A5568" FontSize="12" VerticalAlignment="Bottom"/>
           <StackPanel Orientation="Horizontal">
-            <Border x:Name="DotHeadline" Width="18" Height="18" CornerRadius="9" Background="#1E7B3A" Margin="0,0,10,0">
-              <TextBlock x:Name="SymHeadline" Text="" Foreground="White" FontSize="11" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            <Border x:Name="DotHeadline" Width="20" Height="20" CornerRadius="10" Background="#1E7B3A" Margin="0,0,10,0">
+              <TextBlock x:Name="SymHeadline" Text="" Foreground="White" FontSize="12" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
-            <TextBlock x:Name="TxtHeadline" Text="" FontSize="18" FontWeight="SemiBold" Foreground="#193661"/>
+            <TextBlock x:Name="TxtHeadline" Text="" FontSize="19" FontWeight="SemiBold" Foreground="#193661"/>
           </StackPanel>
         </DockPanel>
-        <TextBlock Text="Click any line for more" Foreground="#4A5568" FontSize="12" HorizontalAlignment="Right" Margin="0,4,0,8"/>
+        <TextBlock x:Name="TxtInfo" Text="" Foreground="#4A5568" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed"/>
+        <TextBlock x:Name="TxtHint" Text="Click any line for more" Foreground="#4A5568" FontSize="12" HorizontalAlignment="Right" Margin="0,4,0,8"/>
         <StackPanel x:Name="RowsHost"/>
         <Border x:Name="AnnounceBox" Background="#EEF4FB" BorderBrush="#2B6CB0" BorderThickness="1" CornerRadius="4" Padding="12,10" Margin="0,14,0,0" Visibility="Collapsed">
           <StackPanel>
@@ -211,10 +361,13 @@ $Xaml = @'
           </StackPanel>
         </Border>
         <Border x:Name="NudgeBox" Background="#FFF7ED" BorderBrush="#B45309" BorderThickness="1" CornerRadius="4" Padding="12,10" Margin="0,14,0,0" Visibility="Collapsed">
-          <StackPanel>
-            <TextBlock Text="Restart reminder" FontWeight="SemiBold" Foreground="#7C2D12"/>
-            <TextBlock x:Name="TxtNudgeText" TextWrapping="Wrap" Foreground="#7C2D12" Margin="0,4,0,0"/>
-          </StackPanel>
+          <DockPanel>
+            <Button x:Name="BtnRestartNudge" DockPanel.Dock="Right" Content="Restart now" Padding="12,5" Margin="12,0,0,0" Background="White" BorderBrush="#B45309" VerticalAlignment="Center"/>
+            <StackPanel>
+              <TextBlock Text="Restart reminder" FontWeight="SemiBold" Foreground="#7C2D12"/>
+              <TextBlock x:Name="TxtNudgeText" TextWrapping="Wrap" Foreground="#7C2D12" Margin="0,4,0,0"/>
+            </StackPanel>
+          </DockPanel>
         </Border>
         <Border x:Name="TipsBox" Background="#EEF4FB" BorderBrush="#2B6CB0" BorderThickness="1" CornerRadius="4" Padding="12,10" Margin="0,14,0,0" Visibility="Collapsed">
           <StackPanel>
@@ -225,7 +378,10 @@ $Xaml = @'
         <Border x:Name="AllowanceBox" Background="#F7F9FC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="4" Padding="12,10" Margin="0,14,0,0" Visibility="Collapsed">
           <DockPanel>
             <Button x:Name="BtnAddDevice" DockPanel.Dock="Right" Content="Add a device" Padding="12,5" Background="White" BorderBrush="#CBD5E0" VerticalAlignment="Center"/>
-            <TextBlock x:Name="TxtAllowance" VerticalAlignment="Center" Foreground="#193661" FontWeight="SemiBold"/>
+            <StackPanel VerticalAlignment="Center">
+              <TextBlock x:Name="TxtAllowance" Foreground="#193661" FontWeight="SemiBold"/>
+              <TextBlock x:Name="TxtDates" Foreground="#4A5568" FontSize="12" Margin="0,2,0,0" Visibility="Collapsed"/>
+            </StackPanel>
           </DockPanel>
         </Border>
         <TextBlock x:Name="TxtNote" Text="" Foreground="#1E5E2E" Margin="0,12,0,0" TextWrapping="Wrap"/>
@@ -233,9 +389,9 @@ $Xaml = @'
 
       <!-- Before you ring -->
       <StackPanel x:Name="PanelBefore" Margin="20,14" Visibility="Collapsed">
-        <TextBlock Text="Before you ring" FontSize="18" FontWeight="SemiBold" Foreground="#193661"/>
+        <TextBlock Text="Before you ring" FontSize="19" FontWeight="SemiBold" Foreground="#193661"/>
         <StackPanel x:Name="BeforeLines" Margin="0,8,0,0"/>
-        <TextBlock x:Name="TxtContact" TextWrapping="Wrap" Foreground="#193661" Margin="0,4,0,0"/>
+        <TextBlock x:Name="TxtContact" TextWrapping="Wrap" Foreground="#193661" FontWeight="SemiBold" Margin="0,4,0,0"/>
         <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
           <Button x:Name="BtnScam" Content="Is this a scam?" Padding="16,7" Background="White" BorderBrush="#B42318" Foreground="#7A1A12" FontWeight="SemiBold"/>
           <Button x:Name="BtnAskHelp" Content="Get help from John" Padding="16,7" Margin="10,0,0,0" Background="White" BorderBrush="#2B6CB0" Foreground="#193661" FontWeight="SemiBold"/>
@@ -244,37 +400,73 @@ $Xaml = @'
 
       <!-- Help request (also used for "Is this a scam?") -->
       <StackPanel x:Name="PanelHelp" Margin="20,14" Visibility="Collapsed">
-        <TextBlock x:Name="TxtHelpTitle" Text="Get help from John" FontSize="18" FontWeight="SemiBold" Foreground="#193661"/>
+        <TextBlock x:Name="TxtHelpTitle" Text="Get help from John" FontSize="19" FontWeight="SemiBold" Foreground="#193661"/>
         <TextBlock x:Name="TxtHelpIntro" Text="" TextWrapping="Wrap" Foreground="#2D3748" Margin="0,6,0,0"/>
-        <TextBlock Text="What is going on?" FontWeight="SemiBold" Margin="0,12,0,4"/>
-        <TextBox x:Name="TxtMessage" MinHeight="90" AcceptsReturn="True" TextWrapping="Wrap" MaxLength="2000" VerticalScrollBarVisibility="Auto" Padding="6"/>
-        <TextBlock Text="How urgent is it?" FontWeight="SemiBold" Margin="0,12,0,4"/>
-        <RadioButton x:Name="RadWait" GroupName="Urgency" Content="It can wait" Margin="0,2"/>
-        <RadioButton x:Name="RadToday" GroupName="Urgency" Content="Today please" Margin="0,2"/>
-        <RadioButton x:Name="RadStop" GroupName="Urgency" Content="It's stopping me working" Margin="0,2"/>
+        <Border x:Name="ScamBox" Background="#FEF2F2" BorderBrush="#B42318" BorderThickness="1" CornerRadius="4" Padding="10" Margin="0,10,0,0" Visibility="Collapsed">
+          <TextBlock x:Name="TxtScamLine" TextWrapping="Wrap" Foreground="#7A1A12"/>
+        </Border>
+        <TextBlock x:Name="TxtMessageLabel" Text="What is going on?" FontWeight="SemiBold" Margin="0,12,0,4"/>
+        <TextBox x:Name="TxtMessage" MinHeight="90" MaxHeight="200" AcceptsReturn="True" TextWrapping="Wrap" MaxLength="2000" VerticalScrollBarVisibility="Auto" Padding="6"/>
+        <StackPanel x:Name="UrgencyBox">
+          <TextBlock Text="How urgent is it?" FontWeight="SemiBold" Margin="0,12,0,4"/>
+          <RadioButton x:Name="RadWait" GroupName="Urgency" Content="It can wait" Margin="0,3"/>
+          <RadioButton x:Name="RadToday" GroupName="Urgency" Content="Today please" Margin="0,3"/>
+          <RadioButton x:Name="RadStop" GroupName="Urgency" Content="It's stopping me working" Margin="0,3"/>
+        </StackPanel>
         <Border x:Name="ShopBox" Background="#FFF7ED" BorderBrush="#B45309" BorderThickness="1" CornerRadius="4" Padding="10" Margin="0,10,0,0" Visibility="Collapsed">
           <TextBlock x:Name="TxtShopLine" TextWrapping="Wrap" Foreground="#7C2D12"/>
         </Border>
+        <CheckBox x:Name="ChkShot" Margin="0,14,0,0">
+          <TextBlock TextWrapping="Wrap" Text="Include a picture of my screen, so John can see what I see"/>
+        </CheckBox>
+        <TextBlock Text="The picture shows everything on your screen. This window is hidden while it is taken." Foreground="#4A5568" FontSize="12" TextWrapping="Wrap" Margin="20,2,0,0"/>
         <TextBlock x:Name="TxtHelpError" Text="" Foreground="#B42318" Margin="0,10,0,0" TextWrapping="Wrap"/>
         <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
           <Button x:Name="BtnSend" Content="Send to John" Padding="16,7" Background="White" BorderBrush="#2B6CB0" Foreground="#193661" FontWeight="SemiBold"/>
         </StackPanel>
       </StackPanel>
 
+      <!-- Sent: what happens next -->
+      <StackPanel x:Name="PanelSent" Margin="20,14" Visibility="Collapsed">
+        <StackPanel Orientation="Horizontal">
+          <Border Width="20" Height="20" CornerRadius="10" Background="#1E7B3A" Margin="0,0,10,0">
+            <TextBlock x:Name="SymSent" Text="" Foreground="White" FontSize="12" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <TextBlock Text="Sent to John" FontSize="19" FontWeight="SemiBold" Foreground="#193661"/>
+        </StackPanel>
+        <TextBlock x:Name="TxtSentText" TextWrapping="Wrap" Foreground="#2D3748" Margin="0,10,0,0"/>
+        <Border x:Name="SentUrgentBox" Background="#FFF7ED" BorderBrush="#B45309" BorderThickness="1" CornerRadius="4" Padding="10" Margin="0,12,0,0" Visibility="Collapsed">
+          <TextBlock x:Name="TxtSentUrgent" TextWrapping="Wrap" Foreground="#7C2D12"/>
+        </Border>
+        <TextBlock x:Name="TxtSentRef" Foreground="#4A5568" FontSize="12" Margin="0,12,0,0" TextWrapping="Wrap"/>
+      </StackPanel>
+
       <!-- My requests -->
       <StackPanel x:Name="PanelRequests" Margin="20,14" Visibility="Collapsed">
-        <TextBlock Text="My requests" FontSize="18" FontWeight="SemiBold" Foreground="#193661"/>
-        <StackPanel x:Name="RequestsHost" Margin="0,8,0,0"/>
+        <TextBlock Text="My requests" FontSize="19" FontWeight="SemiBold" Foreground="#193661"/>
+        <Border x:Name="PendingBox" Background="#FFF7ED" BorderBrush="#B45309" BorderThickness="1" CornerRadius="4" Padding="10" Margin="0,10,0,0" Visibility="Collapsed">
+          <TextBlock x:Name="TxtPendingNote" TextWrapping="Wrap" Foreground="#7C2D12"/>
+        </Border>
+        <StackPanel x:Name="RequestsHost" Margin="0,10,0,0"/>
       </StackPanel>
     </Grid>
+    </ScrollViewer>
   </DockPanel>
 </Window>
 '@
+$Xaml = $Xaml.Replace('{MARKT}', $MarkT).Replace('{MARKENV}', $MarkEnv)
 
 $Win = [Windows.Markup.XamlReader]::Parse($Xaml)
 $app = New-Object Windows.Application     # created early: the -Help path needs it before the tray starts
 function G { param([string]$Name) return $Win.FindName($Name) }
 $Brush = { param([string]$hex) return (New-Object Windows.Media.SolidColorBrush ([Windows.Media.ColorConverter]::ConvertFromString($hex))) }
+
+# An error in a button or timer must never take the tray down: note it and carry on.
+$app.add_DispatcherUnhandledException({
+    param($s, $e)
+    Write-Log ('Error: ' + $e.Exception.Message)
+    $e.Handled = $true
+})
 
 # ---- State -----------------------------------------------------------------------------
 $script:Panel        = 'home'
@@ -282,17 +474,23 @@ $script:S            = [ordered]@{}
 $script:Overall      = 'unknown'
 $script:HelpKind     = 'help'
 $script:HelpOnly     = $false     # true when a -Help launch found the tray already running
+$script:Stamp        = ''         # status.ini's time and size when it was last read
+$script:Open         = @{}        # check titles the member has opened, kept across refreshes
+$script:Asked        = @{}        # one-click requests already sent in this session
+$script:Ni           = $null      # the tray icon, once it exists
+$script:IconState    = ''
 
 function Show-Panel {
     param([string]$Name)
     $script:Panel = $Name
-    foreach ($p in 'Home', 'Before', 'Help', 'Requests') {
+    foreach ($p in 'Home', 'Before', 'Help', 'Sent', 'Requests') {
         (G "Panel$p").Visibility = if ($p.ToLower() -eq $Name) { 'Visible' } else { 'Collapsed' }
     }
     $isHome = ($Name -eq 'home')
     (G 'FooterHome').Visibility     = if ($isHome) { 'Visible' } else { 'Collapsed' }
     (G 'FooterHomeLeft').Visibility = if ($isHome) { 'Visible' } else { 'Collapsed' }
     (G 'BtnBack').Visibility        = if ($isHome) { 'Collapsed' } else { 'Visible' }
+    (G 'BtnBack').Content           = if ($Name -eq 'sent') { 'Done' } else { 'Back' }
 }
 
 function Set-Msg {
@@ -302,6 +500,62 @@ function Set-Msg {
     $tb.Foreground = & $Brush $Colour
 }
 
+function Get-Phone { return (Get-Val $script:S 'plan' 'phone' '') }
+
+function Close-Window { if ($script:HelpOnly -or $Preview) { $Win.Close() } else { $Win.Hide() } }
+function Go-Back      { if ($script:HelpOnly) { $Win.Close() } else { Show-Panel 'home' } }
+
+# Sits just above the clock, like other tray windows. Preview and help-only windows stay centred.
+function Set-WindowPlace {
+    if ($Preview -or $script:HelpOnly) { return }
+    $wa = [Windows.SystemParameters]::WorkArea
+    $Win.Left = [Math]::Max($wa.Left + 8, $wa.Right - $Win.ActualWidth - 12)
+    $Win.Top  = [Math]::Max($wa.Top + 8, $wa.Bottom - $Win.ActualHeight - 12)
+}
+
+function Open-Link {
+    param([string]$Url)
+    if (Test-SafeUrl $Url) { try { Start-Process $Url } catch { Write-Log "Could not open $Url" } }
+}
+
+# ---- Restart -------------------------------------------------------------------------
+function Request-Restart {
+    $answer = [Windows.MessageBox]::Show($Win, "Restart this PC now?`n`nSave your work first. Anything that is not saved will be lost.", 'Backed by Technical Merritt', 'YesNo', 'Question')
+    if ($answer -ne 'Yes') { return }
+    try {
+        Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\shutdown.exe') -ArgumentList '/r /t 10 /c "Restarting, as you asked in Backed by Technical Merritt."' -WindowStyle Hidden
+        Set-Msg 'TxtNote' 'Restarting in a few seconds.' '#1E5E2E'
+    } catch {
+        Write-Log ('Restart failed: ' + $_.Exception.Message)
+        Set-Msg 'TxtNote' 'That did not work. Use Start, Power, Restart instead.' '#B42318'
+    }
+}
+
+# ---- One-click requests (Add Backed Up, Add a device) -------------------------------
+function Send-Quick {
+    param([string]$Key, [string]$Question, [string]$Text)
+    if ($script:Asked.ContainsKey($Key)) { Set-Msg 'TxtNote' 'You have already asked. John will be in touch.' '#1E5E2E'; return }
+    $answer = [Windows.MessageBox]::Show($Win, $Question, 'Backed by Technical Merritt', 'YesNo', 'Question')
+    if ($answer -ne 'Yes') { return }
+    try {
+        $ref = Send-Request -Kind 'help' -Urgency 'later' -Text $Text
+        $script:Asked[$Key] = $true
+        Show-Sent 'help' $ref 'later' $false
+    } catch {
+        Write-Log ('Request failed: ' + $_.Exception.Message)
+        $phone = Get-Phone
+        Set-Msg 'TxtNote' ('That could not be sent. Please ring the shop' + $(if ($phone) { " on $phone" } else { '' }) + '.') '#B42318'
+    }
+}
+
+# ---- Home rows -----------------------------------------------------------------------
+function Set-RowOpen {
+    param($Row, [bool]$IsOpen)
+    $Row.Tag.Detail.Visibility = if ($IsOpen) { 'Visible' } else { 'Collapsed' }
+    $Row.Tag.Chev.RenderTransform = New-Object Windows.Media.RotateTransform $(if ($IsOpen) { 90 } else { 0 })
+    if ($IsOpen) { $script:Open[$Row.Tag.Item.Title] = $true } else { $script:Open.Remove($Row.Tag.Item.Title) }
+}
+
 function New-Row {
     param($Item)
     $style = Get-Style $Item.State
@@ -309,7 +563,9 @@ function New-Row {
     $border.BorderBrush = & $Brush '#E2E8F0'
     $border.BorderThickness = '0,0,0,1'
     $border.Padding = '4,10'
+    $border.Background = [Windows.Media.Brushes]::Transparent     # so the whole line takes the click
     $border.Cursor = [Windows.Input.Cursors]::Hand
+    $border.Focusable = $true
 
     $grid = New-Object Windows.Controls.Grid
     foreach ($w in @('Auto', '*', 'Auto', 'Auto')) {
@@ -330,38 +586,46 @@ function New-Row {
 
     $mid = New-Object Windows.Controls.StackPanel
     $t = New-Object Windows.Controls.TextBlock
-    $t.Text = $Item.Title; $t.FontWeight = 'Bold'; $t.FontSize = 14; $t.Foreground = & $Brush '#193661'
+    $t.Text = $Item.Title; $t.FontWeight = 'Bold'; $t.FontSize = 15; $t.Foreground = & $Brush '#193661'
     $x = New-Object Windows.Controls.TextBlock
     $x.Text = $Item.Text; $x.TextWrapping = 'Wrap'; $x.Foreground = & $Brush '#4A5568'
     $detail = New-Object Windows.Controls.StackPanel
     $detail.Visibility = 'Collapsed'; $detail.Margin = '0,6,0,0'
+    $why = Get-Explain $script:S $Item.Title
     $explain = New-Object Windows.Controls.TextBlock
     $explain.TextWrapping = 'Wrap'; $explain.Foreground = & $Brush '#2D3748'
-    $explain.Text = "$($style.Word): $($Item.Text)"
+    $explain.Text = if ($why) { $why } elseif ($Item.State -eq 'ok') { 'Nothing for you to do here.' } else { 'Ask John if you would like to know more.' }
     [void]$detail.Children.Add($explain)
+
     $btns = New-Object Windows.Controls.StackPanel
     $btns.Orientation = 'Horizontal'; $btns.Margin = '0,8,0,0'
+    $gap = '0,0,8,0'
+    if ($Item.Title -eq 'Restart') {
+        $rb = New-Object Windows.Controls.Button
+        $rb.Content = 'Restart now'; $rb.Padding = '12,5'; $rb.Margin = $gap
+        $rb.Background = [Windows.Media.Brushes]::White; $rb.BorderBrush = & $Brush '#CBD5E0'
+        $rb.Add_Click({ Request-Restart })
+        [void]$btns.Children.Add($rb)
+    }
     if ($Item.Title -eq 'Backups' -and $Item.State -ne 'ok') {
         # Neutral button, never amber or red: it is an offer, not a warning.
         $add = New-Object Windows.Controls.Button
-        $add.Content = 'Add Backed Up'; $add.Padding = '12,5'
+        $add.Content = 'Add Backed Up'; $add.Padding = '12,5'; $add.Margin = $gap
         $add.Background = [Windows.Media.Brushes]::White; $add.BorderBrush = & $Brush '#CBD5E0'
         $add.Add_Click({
-            Send-Request -Kind 'help' -Text 'Please add Backed Up to this PC.' | Out-Null
-            Set-Msg 'TxtNote' 'Sent. John will see it in Syncro.' '#1E5E2E'
+            Send-Quick 'backedup' "Ask John about adding Backed Up to this PC?`n`nBacked Up keeps a copy of your files away from this PC. John will get in touch about it." 'Please add Backed Up to this PC.'
         })
         [void]$btns.Children.Add($add)
     }
     if ($Item.State -ne 'ok') {
         $ask = New-Object Windows.Controls.Button
-        $ask.Content = 'Ask John about this'; $ask.Padding = '12,5'; $ask.Margin = '8,0,0,0'
+        $ask.Content = 'Ask John about this'; $ask.Padding = '12,5'; $ask.Margin = $gap
         $ask.Background = [Windows.Media.Brushes]::White; $ask.BorderBrush = & $Brush '#2B6CB0'
-        $ask.Add_Click(({
-            Open-Help 'help' ('About "' + $Item.Title + '": ' + $Item.Text)
-        }).GetNewClosure())
+        $ask.Tag = $Item
+        $ask.Add_Click({ param($s, $e) Open-Help 'help' ('About "' + $s.Tag.Title + '": ' + $s.Tag.Text + "`r`n") })
         [void]$btns.Children.Add($ask)
     }
-    [void]$detail.Children.Add($btns)
+    if ($btns.Children.Count -gt 0) { [void]$detail.Children.Add($btns) }
     [void]$mid.Children.Add($t)
     [void]$mid.Children.Add($x)
     [void]$mid.Children.Add($detail)
@@ -370,21 +634,31 @@ function New-Row {
 
     $word = New-Object Windows.Controls.TextBlock
     $word.Text = $style.Word; $word.FontSize = 12; $word.FontWeight = 'SemiBold'
-    $word.Foreground = & $Brush $style.Fill; $word.Margin = '10,2,10,0'; $word.VerticalAlignment = 'Top'
+    $word.Foreground = & $Brush $style.Fill; $word.Margin = '10,3,10,0'; $word.VerticalAlignment = 'Top'
     [Windows.Controls.Grid]::SetColumn($word, 2)
     [void]$grid.Children.Add($word)
 
     $chev = New-Object Windows.Controls.TextBlock
     $chev.Text = $Sym.Chevron; $chev.FontSize = 20; $chev.Foreground = & $Brush '#4A5568'; $chev.VerticalAlignment = 'Top'
+    $chev.RenderTransformOrigin = '0.5,0.6'
     [Windows.Controls.Grid]::SetColumn($chev, 3)
     [void]$grid.Children.Add($chev)
 
     $border.Child = $grid
+    $border.Tag = @{ Detail = $detail; Chev = $chev; Item = $Item }
     $border.Add_MouseLeftButtonUp({
         param($s, $e)
-        $body = $s.Child.Children[1].Children[2]
-        $body.Visibility = if ($body.Visibility -eq 'Collapsed') { 'Visible' } else { 'Collapsed' }
-    }.GetNewClosure())
+        Set-RowOpen $s ($s.Tag.Detail.Visibility -ne 'Visible')
+    })
+    $border.Add_KeyDown({
+        param($s, $e)
+        if ($e.OriginalSource -ne $s) { return }      # a key pressed on a button inside the line
+        if ($e.Key -eq [Windows.Input.Key]::Return -or $e.Key -eq [Windows.Input.Key]::Space) {
+            Set-RowOpen $s ($s.Tag.Detail.Visibility -ne 'Visible')
+            $e.Handled = $true
+        }
+    })
+    if ($script:Open.ContainsKey($Item.Title)) { Set-RowOpen $border $true }
     return $border
 }
 
@@ -395,19 +669,27 @@ function Update-Home {
     $hs = Get-Style $level
     (G 'DotHeadline').Background = & $Brush $hs.Fill
     (G 'SymHeadline').Text = $hs.Symbol
-
-    $tier   = Get-Val $script:S 'plan' 'tier' ''
-    $member = Get-Val $script:S 'plan' 'member' ''
-    $sub = @('Backed' + $(if ($tier) { " $tier" } else { '' }) + ' membership')
-    if ($member) { $sub += $member }
-    (G 'TxtSubtitle').Text = ($sub -join (' ' + $Sym.Dash + ' '))
+    (G 'TxtSubtitle').Text = Get-Subtitle $script:S
 
     $checked = Get-Val $script:S 'status' 'updated' ''
     (G 'TxtChecked').Text = if ($checked) { "Last checked $checked" } else { '' }
 
+    $items = Sort-Checks (Get-Checks $script:S)
     $box = G 'RowsHost'
     $box.Children.Clear()
-    foreach ($item in (Get-Checks $script:S)) { [void]$box.Children.Add((New-Row $item)) }
+    foreach ($item in $items) { [void]$box.Children.Add((New-Row $item)) }
+    (G 'TxtHint').Visibility = if ($items.Count -gt 0) { 'Visible' } else { 'Collapsed' }
+
+    # A plain note when there is nothing to show yet, or when the checks are old
+    $info = ''
+    if ($items.Count -eq 0) {
+        $info = 'Your checks will show here soon after this PC is next online. If this message is still here tomorrow, please tell John.'
+    } elseif (Test-Path -LiteralPath $StatusFile) {
+        $days = [int][Math]::Floor(((Get-Date) - (Get-Item -LiteralPath $StatusFile).LastWriteTime).TotalDays)
+        if ($days -ge 3) { $info = "These checks are $days days old. They update by themselves when this PC is online. If they stay old, please tell John." }
+    }
+    (G 'TxtInfo').Text = $info
+    (G 'TxtInfo').Visibility = if ($info) { 'Visible' } else { 'Collapsed' }
 
     # Message from John (only when script 08 has one)
     $msgText = Get-Val $script:S 'message' 'text' ''
@@ -433,8 +715,15 @@ function Update-Home {
     (G 'TipsBox').Visibility = if ($tips.Count -gt 0) { 'Visible' } else { 'Collapsed' }
 
     $devices = Get-Val $script:S 'plan' 'devices' ''
-    if ($devices -match '^\d+$') {
-        (G 'TxtAllowance').Text = "Your membership covers $devices devices"
+    if ($devices -match '^\d+$' -and [int]$devices -gt 0) {
+        (G 'TxtAllowance').Text = "Your membership covers $devices device" + $(if ([int]$devices -eq 1) { '' } else { 's' })
+        $dates = @()
+        $since = Get-Val $script:S 'plan' 'since' ''
+        $renew = Get-Val $script:S 'plan' 'renewal' ''
+        if ($since) { $dates += "Member since $since" }
+        if ($renew) { $dates += "Renews $renew" }
+        (G 'TxtDates').Text = ($dates -join '. ')
+        (G 'TxtDates').Visibility = if ($dates.Count -gt 0) { 'Visible' } else { 'Collapsed' }
         (G 'AllowanceBox').Visibility = 'Visible'
     } else { (G 'AllowanceBox').Visibility = 'Collapsed' }
 }
@@ -447,7 +736,7 @@ function Update-Before {
         $tb.Text = $line; $tb.TextWrapping = 'Wrap'; $tb.Margin = '0,0,0,8'
         [void]$box.Children.Add($tb)
     }
-    $phone = Get-Val $script:S 'plan' 'phone' ''
+    $phone = Get-Phone
     $email = Get-Val $script:S 'plan' 'email' ''
     $parts = @()
     if ($phone) { $parts += "Phone the shop on $phone" }
@@ -458,39 +747,78 @@ function Update-Before {
 function Update-Requests {
     $box = G 'RequestsHost'
     $box.Children.Clear()
+    $pending = Get-Pending
     $hist = Get-Numbered $script:S 'history' 'h'
-    if ($hist.Count -eq 0) {
+
+    # Tell the member plainly when something has not got through.
+    $late = @($pending | Where-Object { $_.Minutes -ge 30 })
+    if ($late.Count -gt 0) {
+        $phone = Get-Phone
+        (G 'TxtPendingNote').Text = 'A request has not reached John yet. It goes when this PC is online. If it is urgent, ring the shop' + $(if ($phone) { " on $phone" } else { '' }) + '.'
+        (G 'PendingBox').Visibility = 'Visible'
+    } else { (G 'PendingBox').Visibility = 'Collapsed' }
+
+    if ($pending.Count -eq 0 -and $hist.Count -eq 0) {
         $tb = New-Object Windows.Controls.TextBlock; $tb.Text = 'No requests yet.'; [void]$box.Children.Add($tb); return
+    }
+    foreach ($p in $pending) {
+        $kind = if ($p.Kind -eq 'scam') { 'Is this a scam?' } else { 'Help request' }
+        $head = New-Object Windows.Controls.TextBlock
+        $head.FontWeight = 'SemiBold'; $head.TextWrapping = 'Wrap'
+        $head.Text = "$($p.When)  $kind  (on its way to John)"
+        $sum = New-Object Windows.Controls.TextBlock
+        $sum.TextWrapping = 'Wrap'; $sum.Margin = '0,0,0,10'; $sum.Foreground = & $Brush '#4A5568'
+        $sum.Text = $p.Summary
+        [void]$box.Children.Add($head); [void]$box.Children.Add($sum)
     }
     foreach ($h in $hist) {
         $p = $h -split '\|', 4
         if ($p.Count -lt 4) { continue }
         $kind = if ($p[1] -eq 'scam') { 'Is this a scam?' } else { 'Help request' }
-        $ticket = if ($p[2]) { " (ticket $($p[2]))" } else { '' }
-        $tb = New-Object Windows.Controls.TextBlock
-        $tb.TextWrapping = 'Wrap'; $tb.Margin = '0,0,0,10'
-        $tb.Text = "$($p[0])  $kind$ticket`n$($p[3])"
-        [void]$box.Children.Add($tb)
+        $ticket = if ($p[2]) { "  (with John, ticket $($p[2]))" } else { '  (with John)' }
+        $head = New-Object Windows.Controls.TextBlock
+        $head.FontWeight = 'SemiBold'; $head.TextWrapping = 'Wrap'
+        $head.Text = "$($p[0])  $kind$ticket"
+        $sum = New-Object Windows.Controls.TextBlock
+        $sum.TextWrapping = 'Wrap'; $sum.Margin = '0,0,0,10'; $sum.Foreground = & $Brush '#4A5568'
+        $sum.Text = $p[3]
+        [void]$box.Children.Add($head); [void]$box.Children.Add($sum)
     }
 }
 
+# Reads status.ini when it has changed. If the file is being rewritten at that moment, the
+# last good status stays on screen.
 function Load-Status {
-    $script:S = Read-Status
+    param([switch]$Force)
+    $stamp = ''
+    if (Test-Path -LiteralPath $StatusFile) {
+        try { $f = Get-Item -LiteralPath $StatusFile; $stamp = '{0}|{1}' -f $f.LastWriteTimeUtc.Ticks, $f.Length } catch { }
+    }
+    if (-not $Force -and $stamp -eq $script:Stamp -and $script:S.Count -gt 0) { return $false }
+    $new = Read-Status
+    if ($new.Count -eq 0 -and $script:S.Count -gt 0 -and $stamp) { return $false }
+    $script:S = $new
+    $script:Stamp = $stamp
     Update-Home
     Update-Before
+    return $true
 }
 
 function Show-Home {
-    Load-Status
+    if (-not $Win.IsVisible) { $script:Open = @{} }      # a fresh open starts with every line closed
+    [void](Load-Status -Force)
+    Set-Msg 'TxtNote' ''
     Show-Panel 'home'
     $Win.Show()
-    $Win.Activate()
+    if ($Win.WindowState -eq 'Minimized') { $Win.WindowState = 'Normal' }
+    Set-WindowPlace
+    [void]$Win.Activate()
 }
 
 # ---- Help and scam forms ------------------------------------------------------------
 function Update-ShopLine {
-    $phone = Get-Val $script:S 'plan' 'phone' ''
-    if ((G 'RadStop').IsChecked -eq $true) {
+    $phone = Get-Phone
+    if ($script:HelpKind -ne 'scam' -and (G 'RadStop').IsChecked -eq $true) {
         $line = if ($phone) { "If it is stopping you working, ring the shop on $phone now. Do not wait for a reply." } else { 'If it is stopping you working, ring the shop now. Do not wait for a reply.' }
         (G 'TxtShopLine').Text = $line
         (G 'ShopBox').Visibility = 'Visible'
@@ -504,17 +832,30 @@ function Open-Help {
     $script:HelpKind = $Kind
     (G 'TxtMessage').Text = $Prefill
     (G 'TxtHelpError').Text = ''
+    (G 'ChkShot').IsChecked = $false
     (G 'RadWait').IsChecked = $false; (G 'RadToday').IsChecked = $false; (G 'RadStop').IsChecked = $false
+    $phone = Get-Phone
     if ($Kind -eq 'scam') {
         (G 'TxtHelpTitle').Text = 'Is this a scam?'
-        (G 'TxtHelpIntro').Text = 'Tell us what they said or what they asked you to do. Do not click any links, install anything or give any codes until John has looked at it.'
+        (G 'TxtHelpIntro').Text = 'Not sure about a phone call, an email, a text or something on your screen? Tell John and he will check it for you. You are right to ask.'
+        (G 'TxtScamLine').Text = 'Until John has looked: do not click any links, do not install anything, and do not give anyone a code or a password. If someone is connected to this PC right now, switch it off and ring the shop' + $(if ($phone) { " on $phone" } else { '' }) + '.'
+        (G 'ScamBox').Visibility = 'Visible'
+        (G 'TxtMessageLabel').Text = 'What did they say, or what did they ask you to do?'
+        (G 'UrgencyBox').Visibility = 'Collapsed'      # every scam check is treated as "today"
         (G 'RadToday').IsChecked = $true
     } else {
         (G 'TxtHelpTitle').Text = 'Get help from John'
-        (G 'TxtHelpIntro').Text = 'Tell us what is going on. John sees it in Syncro and gets back to you.'
+        (G 'TxtHelpIntro').Text = 'Tell John what is going on, in your own words. Your message goes straight to him.'
+        (G 'ScamBox').Visibility = 'Collapsed'
+        (G 'TxtMessageLabel').Text = 'What is going on?'
+        (G 'UrgencyBox').Visibility = 'Visible'
     }
     Update-ShopLine
     Show-Panel 'help'
+    if (-not $Win.IsVisible) { $Win.Show(); Set-WindowPlace }
+    [void]$Win.Activate()
+    [void](G 'TxtMessage').Focus()
+    (G 'TxtMessage').CaretIndex = (G 'TxtMessage').Text.Length
 }
 
 function Get-Urgency {
@@ -522,6 +863,35 @@ function Get-Urgency {
     if ((G 'RadToday').IsChecked -eq $true) { return 'today' }
     if ((G 'RadStop').IsChecked -eq $true)  { return 'stopping' }
     return ''
+}
+
+# A picture of the whole screen (all monitors), saved as a PNG.
+function Save-Screenshot {
+    param([string]$Path)
+    $b = [Windows.Forms.SystemInformation]::VirtualScreen
+    $bmp = New-Object Drawing.Bitmap $b.Width, $b.Height
+    $g = [Drawing.Graphics]::FromImage($bmp)
+    try {
+        $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+        $bmp.Save($Path, [Drawing.Imaging.ImageFormat]::Png)
+    } finally { $g.Dispose(); $bmp.Dispose() }
+}
+
+function Show-Sent {
+    param([string]$Kind, [string]$Ref, [string]$Urgency, [bool]$WithPicture)
+    $phone = Get-Phone
+    (G 'SymSent').Text = $Sym.Tick
+    $text = 'Your message is on its way. It normally reaches John within 15 minutes, as long as this PC stays on and online. He will get back to you as soon as he can.'
+    if ($Kind -eq 'scam') { $text += ' Until then, do not click any links, install anything, or give anyone a code or a password.' }
+    if ($WithPicture) { $text += ' A picture of your screen went with it.' }
+    (G 'TxtSentText').Text = $text
+    if ($Urgency -eq 'stopping' -or $Kind -eq 'scam') {
+        $lead = if ($Kind -eq 'scam') { 'Worried right now?' } else { 'Stopping you working?' }
+        (G 'TxtSentUrgent').Text = "$lead Ring the shop" + $(if ($phone) { " on $phone" } else { '' }) + '. Do not wait for a reply.'
+        (G 'SentUrgentBox').Visibility = 'Visible'
+    } else { (G 'SentUrgentBox').Visibility = 'Collapsed' }
+    (G 'TxtSentRef').Text = "Your reference is $Ref. You can see this request under My requests."
+    Show-Panel 'sent'
 }
 
 (G 'RadStop').Add_Checked({ Update-ShopLine })
@@ -535,44 +905,141 @@ function Get-Urgency {
     if (-not $msg) { (G 'TxtHelpError').Text = 'Tell us what is going on, in a sentence or two.'; return }
     if (-not $urg) { (G 'TxtHelpError').Text = 'Choose how urgent it is.'; return }
     $kind = if ($script:HelpKind -eq 'scam') { 'scam' } else { 'help' }
-    $ref = Send-Request -Kind $kind -Urgency $urg -Text $msg
-    Set-Msg 'TxtNote' ("Sent. John will see it in Syncro. Your reference is $ref.") '#1E5E2E'
-    Show-Panel 'home'
+    $wantShot = ((G 'ChkShot').IsChecked -eq $true)
+    $capture = $null
+    if ($wantShot) {
+        # Hide this window first, and give Windows a moment to take it off the screen.
+        $capture = { param($path) Save-Screenshot $path }
+        $Win.Hide()
+        try { [Windows.Forms.Application]::DoEvents() } catch { }
+        Start-Sleep -Milliseconds 450
+    }
+    try {
+        $ref = Send-Request -Kind $kind -Urgency $urg -Text $msg -Capture $capture
+    } catch {
+        Write-Log ('Request failed: ' + $_.Exception.Message)
+        if ($wantShot) { $Win.Show() }
+        $phone = Get-Phone
+        (G 'TxtHelpError').Text = 'That could not be sent. Please ring the shop' + $(if ($phone) { " on $phone" } else { '' }) + '.'
+        return
+    }
+    $gotShot = $false
+    if ($wantShot) {
+        $gotShot = [bool](@(Get-ChildItem -LiteralPath $RequestDir -Filter ('*-' + $ref.ToLower() + '.png') -File -ErrorAction SilentlyContinue).Count -gt 0)
+        $Win.Show(); [void]$Win.Activate()
+    }
+    (G 'TxtMessage').Text = ''
+    Show-Sent $kind $ref $urg $gotShot
 })
 
-(G 'BtnHelp').Add_Click({ Show-Panel 'before'; Update-Before })
+(G 'BtnHelp').Add_Click({ Update-Before; Show-Panel 'before' })
 (G 'BtnAskHelp').Add_Click({ Open-Help 'help' })
 (G 'BtnScam').Add_Click({ Open-Help 'scam' })
+(G 'BtnScamHome').Add_Click({ Open-Help 'scam' })
+(G 'BtnRestartNudge').Add_Click({ Request-Restart })
 (G 'BtnAddDevice').Add_Click({
-    Send-Request -Kind 'help' -Text 'Please add a device to my Backed membership.' | Out-Null
-    Set-Msg 'TxtNote' 'Sent. John will see it in Syncro.' '#1E5E2E'
+    Send-Quick 'device' "Ask John about adding another device to your membership?`n`nHe will get in touch about it." 'Please add a device to my Backed membership.'
 })
 (G 'BtnMyRequests').Add_Click({ Update-Requests; Show-Panel 'requests' })
-(G 'BtnBack').Add_Click({ Show-Panel 'home' })
-(G 'BtnClose').Add_Click({ if ($script:HelpOnly) { $Win.Close() } else { $Win.Hide() } })
+(G 'BtnBack').Add_Click({ Go-Back })
+(G 'BtnClose').Add_Click({ Close-Window })
+$Win.Add_PreviewKeyDown({
+    param($s, $e)
+    if ($e.Key -eq [Windows.Input.Key]::Escape) {
+        if ($script:Panel -eq 'home') { Close-Window } else { Go-Back }
+        $e.Handled = $true
+    }
+})
+$Win.Add_SizeChanged({ if ($Win.IsVisible) { Set-WindowPlace } })
 
-# ---- Tray icon ----------------------------------------------------------------------
+# ---- Logo and tray icon ---------------------------------------------------------------
 Add-Type -Namespace TMNative -Name Icons -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool DestroyIcon(System.IntPtr hIcon);'
 
+# The logo mark as a square picture, drawn from the same paths as the header.
+function New-MarkImage {
+    param([int]$Size)
+    $dv = New-Object Windows.Media.DrawingVisual
+    $dc = $dv.RenderOpen()
+    $scale = $Size / 432.6
+    $dc.PushTransform((New-Object Windows.Media.ScaleTransform $scale, $scale))
+    $dc.PushTransform((New-Object Windows.Media.TranslateTransform -ArgumentList @(0.0, -330.6)))     # centres the mark in the square
+    $pen = New-Object Windows.Media.Pen ([Windows.Media.Brushes]::Black), 14.2
+    $dc.DrawRoundedRectangle((& $Brush '#FF6600'), $pen, (New-Object Windows.Rect 7.82, 355.04, 416.89, 383.71), 45.8, 45.8)
+    $dc.DrawGeometry([Windows.Media.Brushes]::Black, $null, [Windows.Media.Geometry]::Parse($MarkT))
+    $dc.DrawGeometry([Windows.Media.Brushes]::Black, $null, [Windows.Media.Geometry]::Parse($MarkEnv))
+    $dc.Pop(); $dc.Pop()
+    $dc.Close()
+    $rtb = New-Object Windows.Media.Imaging.RenderTargetBitmap $Size, $Size, 96, 96, ([Windows.Media.PixelFormats]::Pbgra32)
+    $rtb.Render($dv)
+    $rtb.Freeze()
+    return $rtb
+}
+
+$script:MarkBytes = $null     # the 32-pixel mark as PNG bytes, made once
 function New-TrayIcon {
     param([System.Drawing.Color]$Dot)
-    $bmp = New-Object Drawing.Bitmap 32, 32
-    $g = [Drawing.Graphics]::FromImage($bmp)
+    $bmp = $null
+    try {
+        if (-not $script:MarkBytes) {
+            $enc = New-Object Windows.Media.Imaging.PngBitmapEncoder
+            $enc.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create((New-MarkImage 32)))
+            $ms = New-Object IO.MemoryStream
+            $enc.Save($ms)
+            $script:MarkBytes = $ms.ToArray()
+            $ms.Dispose()
+        }
+        $src = New-Object IO.MemoryStream (, $script:MarkBytes)
+        $loaded = [Drawing.Image]::FromStream($src)
+        $bmp = New-Object Drawing.Bitmap 32, 32
+        $g = [Drawing.Graphics]::FromImage($bmp)
+        $g.Clear([Drawing.Color]::Transparent)
+        $g.DrawImage($loaded, 0, 0, 32, 32)
+        $loaded.Dispose(); $src.Dispose()
+    } catch {
+        # Fallback if the logo cannot be drawn: a plain orange square. The tray still works.
+        Write-Log ('Logo icon failed: ' + $_.Exception.Message)
+        $bmp = New-Object Drawing.Bitmap 32, 32
+        $g = [Drawing.Graphics]::FromImage($bmp)
+        $g.Clear([Drawing.Color]::Transparent)
+        $g.FillRectangle((New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(255, 102, 0))), 1, 3, 30, 26)
+    }
     $g.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
-    $g.TextRenderingHint = [Drawing.Text.TextRenderingHint]::AntiAliasGridFit
-    $g.Clear([Drawing.Color]::Transparent)
-    $g.FillEllipse((New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(242, 100, 25))), 1, 1, 30, 30)
-    $font = New-Object Drawing.Font 'Segoe UI', 9, ([Drawing.FontStyle]::Bold), ([Drawing.GraphicsUnit]::Point)
-    $fmt = New-Object Drawing.StringFormat
-    $fmt.Alignment = [Drawing.StringAlignment]::Center; $fmt.LineAlignment = [Drawing.StringAlignment]::Center
-    $g.DrawString('TM', $font, (New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(25, 54, 97))), (New-Object Drawing.RectangleF 0, 0, 32, 32), $fmt)
-    $g.FillEllipse((New-Object Drawing.SolidBrush ([Drawing.Color]::White)), 18, 18, 14, 14)
-    $g.FillEllipse((New-Object Drawing.SolidBrush $Dot), 20, 20, 10, 10)
+    $g.FillEllipse((New-Object Drawing.SolidBrush ([Drawing.Color]::White)), 17, 17, 15, 15)
+    $g.FillEllipse((New-Object Drawing.SolidBrush $Dot), 19, 19, 11, 11)
     $h = $bmp.GetHicon()
     $icon = [Drawing.Icon]::FromHandle($h).Clone()
     [TMNative.Icons]::DestroyIcon($h) | Out-Null
     $g.Dispose(); $bmp.Dispose()
     return $icon
+}
+
+function Update-TrayIcon {
+    if (-not $script:Ni) { return }
+    if ($script:IconState -eq $script:Overall) { return }
+    $old = $script:Ni.Icon
+    $script:Ni.Icon = New-TrayIcon (Get-DotColour $script:Overall)
+    $script:Ni.Text = Get-TrayTip $script:Overall
+    $script:IconState = $script:Overall
+    if ($old) { $old.Dispose() }
+}
+
+# A new message from John, or a new restart reminder, is announced by the clock once.
+function Show-News {
+    if (-not $script:Ni) { return }
+    $mid = Get-Val $script:S 'message' 'id' ''
+    $mtx = Get-Val $script:S 'message' 'text' ''
+    $nid = Get-Val $script:S 'nudge' 'id' ''
+    $ntx = Get-Val $script:S 'nudge' 'text' ''
+    $title = ''; $text = ''; $key = ''
+    if ($mid -and $mtx -and -not (Test-Seen "m:$mid")) {
+        $key = "m:$mid"; $title = Get-Val $script:S 'message' 'title' 'A message from John'; $text = $mtx
+    } elseif ($nid -and $ntx -and -not (Test-Seen "n:$nid")) {
+        $key = "n:$nid"; $title = 'Restart reminder'; $text = $ntx
+    }
+    if (-not $key) { return }
+    if ($text.Length -gt 240) { $text = $text.Substring(0, 237) + '...' }
+    Add-Seen $key
+    $script:Ni.ShowBalloonTip(15000, $title, $text, [Windows.Forms.ToolTipIcon]::None)
 }
 
 # ---- Start-up -----------------------------------------------------------------------
@@ -582,8 +1049,10 @@ $Win.Add_Closing({
 })
 
 $app.ShutdownMode = 'OnExplicitShutdown'
+$Win.MaxHeight = [Math]::Max(420, [Windows.SystemParameters]::WorkArea.Height - 24)
+try { $Win.Icon = New-MarkImage 64 } catch { Write-Log ('Window icon failed: ' + $_.Exception.Message) }
 
-Load-Status
+[void](Load-Status -Force)
 Show-Panel 'home'
 
 if ($Preview) {
@@ -606,37 +1075,91 @@ if (-not $created) {
     exit
 }
 
+$Win.WindowStartupLocation = 'Manual'
+
 $ni = New-Object Windows.Forms.NotifyIcon
-$ni.Icon = New-TrayIcon (Get-DotColour $script:Overall)
-$ni.Text = 'Backed by Technical Merritt'
+$script:Ni = $ni
+Update-TrayIcon
+if (-not $ni.Icon) { $ni.Icon = [Drawing.SystemIcons]::Information }
 $ni.Visible = $true
 
+# Right-click menu. Links come from status.ini and are only shown when they are https.
 $menu = New-Object Windows.Forms.ContextMenuStrip
-$miOpen = New-Object Windows.Forms.ToolStripMenuItem 'Open Backed'
-$miQuit = New-Object Windows.Forms.ToolStripMenuItem 'Quit Backed until next sign-in'
-$miOpen.Add_Click({ Show-Home })
-$miQuit.Add_Click({ $ni.Visible = $false; $app.Shutdown() })
-[void]$menu.Items.Add($miOpen)
-[void]$menu.Items.Add($miQuit)
+function Add-MenuItem {
+    param([string]$Text, [scriptblock]$Action)
+    $mi = New-Object Windows.Forms.ToolStripMenuItem $Text
+    $mi.Add_Click($Action)
+    [void]$menu.Items.Add($mi)
+}
+function Build-Menu {
+    $menu.Items.Clear()
+    Add-MenuItem 'Open Backed' { try { Show-Home } catch { Write-Log $_.Exception.Message } }
+    Add-MenuItem 'Get help from John' { try { [void](Load-Status); Open-Help 'help' } catch { Write-Log $_.Exception.Message } }
+    Add-MenuItem 'Is this a scam?' { try { [void](Load-Status); Open-Help 'scam' } catch { Write-Log $_.Exception.Message } }
+    [void]$menu.Items.Add((New-Object Windows.Forms.ToolStripSeparator))
+    $phone = Get-Phone
+    if ($phone) { Add-MenuItem "Ring the shop: $phone" { try { [void](Load-Status); Update-Before; Show-Panel 'before'; $Win.Show(); Set-WindowPlace; [void]$Win.Activate() } catch { Write-Log $_.Exception.Message } } }
+    if (Get-WhatsAppUrl (Get-Val $script:S 'plan' 'whatsapp' '')) { Add-MenuItem 'Message us on WhatsApp' { Open-Link (Get-WhatsAppUrl (Get-Val $script:S 'plan' 'whatsapp' '')) } }
+    if (Test-SafeUrl (Get-Val $script:S 'plan' 'booking' '')) { Add-MenuItem 'Book a visit' { Open-Link (Get-Val $script:S 'plan' 'booking' '') } }
+    if (Test-SafeUrl (Get-Val $script:S 'plan' 'website' '')) { Add-MenuItem 'Technical Merritt website' { Open-Link (Get-Val $script:S 'plan' 'website' '') } }
+    [void]$menu.Items.Add((New-Object Windows.Forms.ToolStripSeparator))
+    Add-MenuItem 'Close Backed for now' { $script:Ni.Visible = $false; $app.Shutdown() }
+}
+Build-Menu
+$ni.ContextMenuStrip = $menu
 
 $ni.Add_MouseClick({
     param($s, $e)
-    if ($e.Button -eq [Windows.Forms.MouseButtons]::Left) { Show-Home; return }
-    if ($e.Button -eq [Windows.Forms.MouseButtons]::Right) { $menu.Show([Windows.Forms.Cursor]::Position) }
+    if ($e.Button -eq [Windows.Forms.MouseButtons]::Left) { try { Show-Home } catch { Write-Log $_.Exception.Message } }
 })
+$ni.Add_BalloonTipClicked({ try { Show-Home } catch { Write-Log $_.Exception.Message } })
 
-# Every minute: re-read status.ini and the icon colour.
+# When Syncro delivers a newer BackedTray.ps1, the tray starts itself again with it. The new
+# file must be the same on two checks running and must have no syntax errors.
+$script:SelfHash  = ''
+$script:SelfStamp = [datetime]::MinValue
+$script:Candidate = ''
+try {
+    $script:SelfHash  = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash
+    $script:SelfStamp = (Get-Item -LiteralPath $PSCommandPath).LastWriteTimeUtc
+} catch { }
+function Test-NewVersion {
+    if (-not $script:SelfHash) { return $false }
+    try {
+        $f = Get-Item -LiteralPath $PSCommandPath
+        if ($f.LastWriteTimeUtc -eq $script:SelfStamp) { return $false }
+        $h = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash
+        if ($h -eq $script:SelfHash) { $script:SelfStamp = $f.LastWriteTimeUtc; $script:Candidate = ''; return $false }
+        if ($h -ne $script:Candidate) { $script:Candidate = $h; return $false }
+        $tok = $null; $errs = $null
+        [void][System.Management.Automation.Language.Parser]::ParseFile($PSCommandPath, [ref]$tok, [ref]$errs)
+        return ($errs.Count -eq 0)
+    } catch { return $false }
+}
+function Restart-Tray {
+    Write-Log 'A newer BackedTray.ps1 was found. Starting it.'
+    $script:Ni.Visible = $false
+    try { $mutex.ReleaseMutex() } catch { }
+    Start-Process -FilePath $PsExe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Sta', '-WindowStyle', 'Hidden', '-File', ('"' + $PSCommandPath + '"'))
+    $app.Shutdown()
+}
+
+# Every minute: pick up a new status.ini, the icon colour, and any new message.
 $timer = New-Object Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromSeconds(60)
 $timer.Add_Tick({
-    $old = $ni.Icon
-    Load-Status
-    $ni.Icon = New-TrayIcon (Get-DotColour $script:Overall)
-    if ($old) { $old.Dispose() }
+    try {
+        if (Load-Status) { Build-Menu }
+        Update-TrayIcon
+        Show-News
+        if ($script:Panel -eq 'requests' -and $Win.IsVisible) { Update-Requests }
+        if (-not $Win.IsVisible -and (Test-NewVersion)) { Restart-Tray }
+    } catch { Write-Log ('Timer: ' + $_.Exception.Message) }
 })
 $timer.Start()
 
-if ($Help) { Open-Help 'help' ; $Win.Show(); $Win.Activate() }
+try { Show-News } catch { Write-Log ('News: ' + $_.Exception.Message) }
+if ($Help) { Open-Help 'help' }
 
 [void]$app.Run()
 $ni.Visible = $false

@@ -35,6 +35,8 @@
     PortalLink     customer_custom_field_portal_link
   v2 optional: set $WriteTrayStatusToAsset to $true once the asset field "Tray status" exists
   (see README). Nothing else needs a new variable.
+  v2 also writes backed.ico (the Technical Merritt logo, held in this script) for the Start-menu
+  shortcut, and an [explain] section: the plain-English text shown when a member opens a line.
   Also reads health\restart.json (script 11) and health\weekly.json (script 12) on this
   computer, and passes script 11's restart reminder to the tray ([nudge]).
 #>
@@ -63,6 +65,24 @@ $Tips = @(
     'Restart your PC at least once a week. It keeps updates and speed sorted.'
 )
 
+# What each line means, shown when the member clicks it. The name on the left must match the
+# line's title exactly. Leave a line out and the tray shows a short default instead.
+$Explain = [ordered]@{
+    'Scam check'        = 'We look for remote-control programs, the kind scammers ask people to install. If one turns up that John did not put there, he will get in touch.'
+    'Backups'           = 'A backup is a second copy of your files kept away from this PC. If the PC breaks, is lost or is stolen, your photos and documents are still safe.'
+    'Security updates'  = 'Windows updates close the gaps that viruses and scammers use. We check they are still arriving. They finish installing when you restart.'
+    'Windows'           = 'Microsoft only fixes security problems in versions of Windows it still supports.'
+    'Hard drive'        = 'The drive holds everything on this PC. It reports on its own health, and we read that report for early signs of trouble.'
+    'Encryption'        = 'Encryption scrambles the drive so nobody can read your files if the PC is lost or stolen. The recovery key is the spare key that gets you back in.'
+    'Battery'           = 'Batteries hold less charge as they age. Below about 60% of the original capacity, you will notice it running out sooner.'
+    'Restart'           = 'A proper restart finishes updates and clears out the things that slow a PC down. Closing the lid, or Shut down, does not always count. Use Restart.'
+    'Drive life'        = 'Solid-state drives wear out slowly with use. This is how much of the working life has gone.'
+    'Cooling'           = 'A PC that runs hot gets slow and wears out sooner. Dust in the fans is the usual cause.'
+    'Internet settings' = 'We check that nothing has changed where this PC goes to find websites. Scam software sometimes changes this to send you to fake sites.'
+    'Wi-Fi'             = 'We check that your Wi-Fi is secured and that the signal here is strong enough to be reliable.'
+    'Broadband'         = 'The speed measured from this PC. It can be lower than your package if the Wi-Fi signal is weak here.'
+}
+
 $DataDir     = 'C:\ProgramData\TechnicalMerritt\Backed'
 $RequestDir  = Join-Path $DataDir 'requests'
 $SentDir     = Join-Path $RequestDir 'sent'
@@ -74,6 +94,44 @@ $OldExe      = Join-Path $InstallDir 'BackedTray.exe'    # v1 tray, removed once
 $PsExe       = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $TrayArgs    = "-NoProfile -ExecutionPolicy Bypass -Sta -WindowStyle Hidden -File `"$TrayScript`""
 $TaskName    = 'Backed by Technical Merritt - tray'
+$IconFile    = Join-Path $DataDir 'backed.ico'           # v2: logo for the Start-menu shortcut
+# The Technical Merritt mark as a small .ico file (16, 24, 32 and 48 pixels), base64.
+$IconB64 = @(
+    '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'
+) -join ''
 
 foreach ($d in @($DataDir, $RequestDir, $SentDir, $InstallDir)) {
     if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
@@ -85,6 +143,12 @@ foreach ($d in @($DataDir, $RequestDir, $SentDir, $InstallDir)) {
 & icacls.exe $SentDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /C /Q 2>$null | Out-Null
 # v2: the recursive grant above also reached sent\, so take Users back out of it
 & icacls.exe $SentDir /remove:g '*S-1-5-32-545' /C /Q 2>$null | Out-Null
+
+# v2: write the logo icon next to the tray script (only when it is missing or different)
+try {
+    $iconBytes = [Convert]::FromBase64String($IconB64)
+    if (-not (Test-Path $IconFile) -or (Get-Item $IconFile).Length -ne $iconBytes.Length) { [IO.File]::WriteAllBytes($IconFile, $iconBytes) }
+} catch { }
 
 function Clean([string]$s) {
     if (-not $s) { return '' }
@@ -118,12 +182,16 @@ if (Test-Path $TrayScript) {
     $lnk = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Get help from Technical Merritt.lnk'
     $ws = New-Object -ComObject WScript.Shell
     $existing = if (Test-Path $lnk) { $ws.CreateShortcut($lnk) } else { $null }
-    if (-not $existing -or $existing.TargetPath -ne $PsExe) {
+    $wantIcon = (Test-Path $IconFile)
+    # v2: also refreshed when the arguments or the logo icon are out of date
+    if (-not $existing -or $existing.TargetPath -ne $PsExe -or $existing.Arguments -ne "$TrayArgs -Help" -or
+        ($wantIcon -and $existing.IconLocation -notlike "$IconFile*")) {
         if (Test-Path $lnk) { Remove-Item $lnk -Force }
         $sc = $ws.CreateShortcut($lnk)
         $sc.TargetPath  = $PsExe
         $sc.Arguments   = "$TrayArgs -Help"
         $sc.Description = 'Send a help request to Technical Merritt'
+        if ($wantIcon) { $sc.IconLocation = "$IconFile,0" }
         $sc.Save()
     }
 
@@ -349,9 +417,15 @@ $lines += '[tips]'
 for ($i = 0; $i -lt $Tips.Count; $i++) { $lines += "tip$($i + 1)=$(Clean $Tips[$i])" }
 $lines += '[beforering]'
 for ($i = 0; $i -lt $BeforeRing.Count; $i++) {
-    $text = $BeforeRing[$i].Replace('{Tier}', $(if ($tierText) { $tierText } else { 'your membership' })).Replace('{Devices}', (Clean $Devices))
+    $devText = Clean $Devices
+    if ($devText -notmatch '^\d+$') { $devText = 'your' }      # field not filled in: "It covers your PCs."
+    $text = $BeforeRing[$i].Replace('{Tier}', $(if ($tierText) { $tierText } else { 'your membership' })).Replace('{Devices}', $devText)
     $lines += "line$($i + 1)=$(Clean $text)"
 }
+# v2: what each line means, as eN=Title|text
+$lines += '[explain]'
+$n = 0
+foreach ($k in $Explain.Keys) { $n++; $lines += "e$n=$(Clean $k)|$(Clean $Explain[$k])" }
 
 # UTF-16 with BOM so the tray reads accents and symbols correctly
 $tmp = "$StatusFile.tmp"
