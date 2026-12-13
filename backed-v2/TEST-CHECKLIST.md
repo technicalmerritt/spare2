@@ -7,7 +7,7 @@
 - Record each result as pass, fail or not run.
 
 ## Already done (Linux, PowerShell 7)
-`tests/logic-tests.ps1`: 180 passed, 0 failed. This covers the status reader, request files, the
+`tests/logic-tests.ps1`: 201 passed, 0 failed. This covers the status reader, request files, the
 waiting list, the screenshot file naming, plain-text conversion, link checks, the tray's layout
 names, ASCII-only files, script 08 run with stubs, and script 13 parsing and being read-only. It
 does not cover anything below.
@@ -15,7 +15,7 @@ does not cover anything below.
 ## 0. First, on the test laptop (no Syncro needed)
 | # | Step | Expected | Result |
 |---|---|---|---|
-| 0.1 | `git pull`, then `powershell -ExecutionPolicy Bypass -File .\tests\logic-tests.ps1` | 180 passed, 0 failed on Windows PowerShell 5.1 | |
+| 0.1 | `git pull`, then `powershell -ExecutionPolicy Bypass -File .\tests\logic-tests.ps1` | 201 passed, 0 failed on Windows PowerShell 5.1 | |
 | 0.2 | `powershell -Sta -ExecutionPolicy Bypass -File .\tray\BackedTray.ps1 -Preview` | Window opens. Logo in the header and title bar. No error text in the console | |
 | 0.3 | In the preview, open "Get help from John" and "Is this a scam?" | Forms open. (Sending needs the Backed folder, so it may say it could not be sent) | |
 
@@ -105,6 +105,8 @@ does not cover anything below.
 | 6a.5 | **Copy details**, paste into Notepad | The same lines as on screen | |
 | 6a.6 | **Restart now**, answer No | Nothing happens | |
 | 6a.6a | Send a test page to a printer that is switched off, then **Fix printer**, Yes | Line says "Asked". After script 08 next runs: "cleared at HH:MM", the queue is empty, and printing works again | |
+| 6a.6b | Home screen on the laptop after script 08 runs | Six lines (Scam check, Antivirus, Backups, Security updates, Storage, Restart), then "N other checks: all fine". Antivirus names the real product. Storage bar matches File Explorer | |
+| 6a.6c | Click "N other checks: all fine" | Opens to list Windows, Hard drive, Encryption and the rest | |
 | 6a.7 | Right-click the tray icon | "Quick fixes" is in the menu and opens the screen | |
 | 6a.8 | `comet-sync.ps1` with no switches, on your own machine | Prints "Would write" lines. Nothing changes in Syncro | |
 | 6a.9 | `comet-sync.ps1 -OnlyPC LAPTOP-G2LH868V -Write` | "Comet Backup" filled on that one computer. No other field changed | |

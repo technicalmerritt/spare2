@@ -59,6 +59,9 @@ $IssueType    = 'Backed'                 # ticket issue type for tray requests
 $WriteTrayStatusToAsset = $false         # v2: $true writes the overall result to the asset field "Tray status"
 
 # ---- v2 settings (John can edit) -----------------------------------------------------
+# Lines that always show on the tray's home screen. Every other line shows only when it needs
+# attention; the rest are gathered under "other checks: all fine".
+$AlwaysShown = @('Scam check', 'Antivirus', 'Backups', 'Security updates', 'Storage', 'Restart')
 $BackupWarnDays  = 4      # Backed Up: no finished backup for more than this many days = "Needs a look"
 $BackupAlertDays = 14     # ... and more than this many days = "Action needed"
 # "Before you ring" lines. {Tier} and {Devices} are filled in from the customer record.
@@ -76,17 +79,16 @@ $Tips = @(
 # What each line means, shown when the member clicks it. The name on the left must match the
 # line's title exactly. Leave a line out and the tray shows a short default instead.
 $Explain = [ordered]@{
-    'Scam check'        = 'We look for remote-control programs, the kind scammers ask people to install. If one turns up that John did not put there, he will get in touch.'
+    'Scam check'        = 'We look for remote-control programs, the kind scammers ask people to install, and for changes to where this PC goes to find websites. If something turns up that John did not put there, he will get in touch.'
+    'Antivirus'         = 'Antivirus stops viruses and other harmful programs. We check that it is switched on and still getting its updates.'
     'Backups'           = 'A backup is a second copy of your files kept away from this PC. If the PC breaks, is lost or is stolen, your photos and documents are still safe.'
     'Security updates'  = 'Windows updates close the gaps that viruses and scammers use. We check they are still arriving. They finish installing when you restart.'
     'Windows'           = 'Microsoft only fixes security problems in versions of Windows it still supports.'
-    'Hard drive'        = 'The drive holds everything on this PC. It reports on its own health, and we read that report for early signs of trouble.'
+    'Hard drive'        = 'The drive holds everything on this PC. It reports on its own health, wear and heat, and we read that report for early signs of trouble.'
+    'Storage'           = 'How much room is left on this PC. A nearly full PC runs slowly, and updates and backups can fail.'
     'Encryption'        = 'Encryption scrambles the drive so nobody can read your files if the PC is lost or stolen. The recovery key is the spare key that gets you back in.'
     'Battery'           = 'Batteries hold less charge as they age. Below about 60% of the original capacity, you will notice it running out sooner.'
     'Restart'           = 'A proper restart finishes updates and clears out the things that slow a PC down. Closing the lid, or Shut down, does not always count. Use Restart.'
-    'Drive life'        = 'Solid-state drives wear out slowly with use. This is how much of the working life has gone.'
-    'Cooling'           = 'A PC that runs hot gets slow and wears out sooner. Dust in the fans is the usual cause.'
-    'Internet settings' = 'We check that nothing has changed where this PC goes to find websites. Scam software sometimes changes this to send you to fake sites.'
     'Wi-Fi'             = 'We check that your Wi-Fi is secured and that the signal here is strong enough to be reliable.'
     'Broadband'         = 'The speed measured from this PC. It can be lower than your package if the Wi-Fi signal is weak here.'
 }
@@ -210,6 +212,34 @@ function Get-CometCheck([string]$Line, [datetime]$Now, [int]$WarnDays = 4, [int]
     if ($days -gt $WarnDays)  { return @{ State = 'warn';  Text = "No backup for $days days. Leave this PC on and connected to the internet for a few hours. If it does not catch up, ask John." } }
     if ($nearlyFull)          { return @{ State = 'warn';  Text = "Last backup $when. Your backup space is nearly full:$space Ask John about more space." } }
     return @{ State = 'ok'; Text = "Last backup $when.$space" }
+}
+
+# v2: antivirus, from what each product reports to Windows Security (works for any make).
+# productState: 0x1000 = switched on, 0x10 = its updates are out of date.
+function Get-AntivirusCheck($Products) {
+    $list = @($Products | Where-Object { $_ -and $_.displayName })
+    if ($list.Count -eq 0) { return $null }
+    $on = @()
+    foreach ($p in $list) {
+        $st = [int]$p.productState
+        if (($st -band 0x1000) -ne 0) { $on += [pscustomobject]@{ Name = ([string]$p.displayName -replace '[\r\n|]+', ' ').Trim(); Old = (($st -band 0x10) -ne 0) } }
+    }
+    if ($on.Count -eq 0) { return @{ State = 'alert'; Text = 'No antivirus protection is switched on. Please ask John.' } }
+    # Where two are on, name the one John installed, not the one built into Windows.
+    $pick = @($on | Where-Object { $_.Name -notmatch 'Defender' }) + @($on) | Select-Object -First 1
+    if ($pick.Old) { return @{ State = 'warn'; Text = "$($pick.Name) is on, but its updates are behind. Leave this PC online for an hour. If this stays, ask John." } }
+    return @{ State = 'ok'; Text = "$($pick.Name) is on and up to date" }
+}
+
+# v2: room left on the Windows drive. The tray draws a bar from "N GB free of M GB".
+function Get-StorageCheck([double]$FreeBytes, [double]$TotalBytes) {
+    if ($TotalBytes -le 0) { return $null }
+    $free = [Math]::Floor($FreeBytes / 1GB); $total = [Math]::Round($TotalBytes / 1GB)
+    $line = "$free GB free of $total GB"
+    $share = $FreeBytes / $TotalBytes
+    if ($FreeBytes -lt 3GB -or $share -lt 0.03)  { return @{ State = 'alert'; Text = "Almost full: $line. Updates and backups can fail. Free up space, or ask John." } }
+    if ($FreeBytes -lt 10GB -or $share -lt 0.08) { return @{ State = 'warn';  Text = "Getting full: $line. Free up space soon." } }
+    return @{ State = 'ok'; Text = $line }
 }
 
 # ---- 1. Install / start the tray app -------------------------------------------------
@@ -347,10 +377,30 @@ function Add-Check([string]$state, [string]$title, [string]$detail) {
     $checks.Add(('{0}|{1}|{2}' -f $state, $title, (Clean $detail)))
 }
 
-# Scam check
+# Checks from scripts 11 (restart) and 12 (weekly) are read from this computer. weekly.json is
+# read here, early, because its internet-settings and drive findings now sit in other lines.
+$HealthDir = Join-Path $DataDir 'health'
+function Read-Health($name) {
+    $f = Join-Path $HealthDir $name
+    if (Test-Path $f) { try { return (Get-Content $f -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { } }
+    return $null
+}
+$wk = Read-Health 'weekly.json'
+
+# Scam check: remote-control tools, and tampering with how this PC finds websites
 $rt = Clean $RemoteTools
+$dnsKnown = [bool]($wk -and $wk.internet)
+$dnsBad = ($dnsKnown -and $wk.internet.state -eq 'alert')
 if ($rt -and $rt -notmatch '^None') { Add-Check 'alert' 'Scam check' 'Remote-control software found. John will be in touch.' }
+elseif ($dnsBad)                     { Add-Check 'alert' 'Scam check' 'Something has changed how your computer finds websites. John has been told.' }
+elseif ($rt -and $dnsKnown)          { Add-Check 'ok'    'Scam check' 'No remote-control tools found, and no signs of tampering' }
 elseif ($rt)                         { Add-Check 'ok'    'Scam check' 'No remote-control tools found' }
+
+# Antivirus
+try {
+    $avCheck = Get-AntivirusCheck @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop)
+    if ($avCheck) { Add-Check $avCheck.State 'Antivirus' $avCheck.Text }
+} catch { }
 
 # Backups. A Backed Up (Comet) line wins when there is one; otherwise as before.
 $bk = Clean $Backup
@@ -371,16 +421,31 @@ if ($lu -match '(\d+) days? ago') {
     else              { Add-Check 'ok'   'Security updates' ("Up to date (last installed {0} day{1} ago)" -f $days, $(if ($days -eq 1) { '' } else { 's' })) }
 }
 
+# Storage space on the Windows drive
+try {
+    $sysDrive = if ($env:SystemDrive) { $env:SystemDrive } else { [IO.Path]::GetPathRoot($DataDir) }
+    $di = New-Object IO.DriveInfo $sysDrive
+    $stCheck = Get-StorageCheck $di.AvailableFreeSpace $di.TotalSize
+    if ($stCheck) { Add-Check $stCheck.State 'Storage' $stCheck.Text }
+} catch { }
+
 # Windows 10 / 11
 $w11 = Clean $Win11
 if ($w11 -match 'Already on Windows 11') { Add-Check 'ok' 'Windows' 'Windows 11, still supported' }
 elseif ($w11)                            { Add-Check 'warn' 'Windows' 'Windows 10 is no longer supported. Have a chat with John about upgrading.' }
 
-# Drive
+# Hard drive: health, wear and heat in one line
 $dh = Clean $DriveHealth
-if ($dh) {
-    if ($dh -match 'Warning|Unhealthy|Unknown') { Add-Check 'alert' 'Hard drive' 'Showing signs of wear. Your files are being checked.' }
-    else                                         { Add-Check 'ok'    'Hard drive' 'Healthy' }
+$wear = if ($wk -and $wk.drive -and $null -ne $wk.drive.wearPct) { [int]$wk.drive.wearPct } else { $null }
+$hot = [bool]($wk -and $wk.drive -and $wk.drive.hot)
+if ($dh -or $null -ne $wear -or $hot) {
+    $dState = 'ok'; $dNotes = @()
+    if ($dh -match 'Warning|Unhealthy|Unknown') { $dState = 'alert'; $dNotes += 'Showing signs of wear. Your files are being checked.' }
+    if ($null -ne $wear -and $wear -ge 80)     { $dState = 'alert'; $dNotes += "$wear% of its working life used. John will be in touch about a replacement." }
+    elseif ($null -ne $wear -and $wear -ge 60) { if ($dState -eq 'ok') { $dState = 'warn' }; $dNotes += "$wear% of its working life used." }
+    if ($hot) { if ($dState -eq 'ok') { $dState = 'warn' }; $dNotes += 'It has been running hot. A dust clean usually fixes it.' }
+    if ($dNotes.Count -eq 0) { $dNotes += $(if ($null -ne $wear) { "Healthy, $wear% of its working life used" } else { 'Healthy' }) }
+    Add-Check $dState 'Hard drive' ($dNotes -join ' ')
 }
 
 # Encryption / BitLocker
@@ -401,12 +466,6 @@ if ($bt -match '^(\d+)%') {
 }
 
 # ---- Checks from scripts 11 (restart) and 12 (weekly), read from this computer -------
-$HealthDir = Join-Path $DataDir 'health'
-function Read-Health($name) {
-    $f = Join-Path $HealthDir $name
-    if (Test-Path $f) { try { return (Get-Content $f -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { } }
-    return $null
-}
 $rs = Read-Health 'restart.json'
 if ($rs -and $null -ne $rs.days) {
     # live figure, so it resets as soon as they restart (script 11 only runs daily)
@@ -417,17 +476,7 @@ if ($rs -and $null -ne $rs.days) {
     elseif ($d -ge 7) { Add-Check 'ok'   'Restart' "Last proper restart $d $dw ago. A restart soon would help." }
     else              { Add-Check 'ok'   'Restart' $(if ($d -eq 0) { 'Restarted today' } else { "Last proper restart $d $dw ago" }) }
 }
-$wk = Read-Health 'weekly.json'
 if ($wk) {
-    if ($wk.drive -and $null -ne $wk.drive.wearPct) {
-        if ($wk.drive.wearPct -ge 80) { Add-Check 'alert' 'Drive life' "$($wk.drive.wearPct)% of the drive's working life used. John will be in touch about a replacement." }
-        elseif ($wk.drive.wearPct -ge 60) { Add-Check 'warn' 'Drive life' "$($wk.drive.wearPct)% of the drive's working life used" }
-    }
-    if ($wk.drive -and $wk.drive.hot) { Add-Check 'warn' 'Cooling' 'Your computer has been running hot. A dust clean usually fixes it.' }
-    if ($wk.internet) {
-        if ($wk.internet.state -eq 'alert') { Add-Check 'alert' 'Internet settings' 'Something has changed how your computer finds websites. John has been told.' }
-        else                                { Add-Check 'ok'    'Internet settings' 'No signs of tampering' }
-    }
     if ($wk.wifi -and $wk.wifi.state -ne 'none') {
         if ($wk.wifi.problems -match 'password|outdated') { Add-Check 'warn' 'Wi-Fi' "Your Wi-Fi ($($wk.wifi.ssid)) uses old or no security." }
         elseif ($wk.wifi.problems -match 'weak signal')   { Add-Check 'warn' 'Wi-Fi' "Weak signal here ($($wk.wifi.signal)%)." }
@@ -469,6 +518,7 @@ $lines = @(
     "portal=$(Clean $PortalLink)"
     '[status]'
     "overall=$overall"
+    "core=$($AlwaysShown -join ',')"
     "updated=$(Get-Date -Format 'd MMM yyyy, HH:mm')"
     '[checks]'
     "count=$($checks.Count)"

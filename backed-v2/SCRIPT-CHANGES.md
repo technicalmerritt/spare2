@@ -58,3 +58,11 @@ the platform variables in `CUSTOM-FIELDS.md`. Do not rename any field.
 ## Not changed by this work
 
 - The live "Backed – Home" policy and any shared policy: unchanged, and not to be changed without John's approval.
+
+## Script 08: home screen structure (latest round)
+
+- New lines made on the PC by script 08 itself: **Antivirus** (from Windows Security) and **Storage** (the Windows drive).
+- **Hard drive** now carries drive health, wear and heat. The separate "Drive life" and "Cooling" lines are gone.
+- **Scam check** now carries the internet-settings tampering result. The separate "Internet settings" line is gone.
+- `[status] core=` tells the tray which lines always show (`$AlwaysShown`). The tray tucks every other fine line under "other checks".
+- No script variables were added, renamed or removed in this round.

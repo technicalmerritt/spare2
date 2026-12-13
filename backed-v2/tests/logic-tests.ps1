@@ -121,9 +121,9 @@ Check 'order: problems first, order kept inside each level' (((Sort-Checks $mixe
 Check 'order: an empty list stays empty' ((Sort-Checks @()).Count -eq 0)
 Check 'explain: text found by the line title' ((Get-Explain $st 'Backups') -eq 'A backup is a second copy of your files.')
 Check 'explain: unknown title gives nothing' ((Get-Explain $st 'Nope') -eq '')
-$titles08 = [regex]::Matches($s08Text, "Add-Check '\w+'\s+'([^']+)'") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+$titles08 = [regex]::Matches($s08Text, "Add-Check (?:'\w+'|\$\w+(?:\.\w+)?)\s+'([^']+)'") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
 $noIcon = @($titles08 | Where-Object { -not $Icons.ContainsKey($_) })
-Check 'icons: every line script 08 can write has its own picture' ($titles08.Count -ge 13 -and $noIcon.Count -eq 0) ($noIcon -join ', ')
+Check 'icons: every line script 08 can write has its own picture' ($titles08.Count -ge 11 -and $titles08 -contains 'Antivirus' -and $titles08 -contains 'Storage' -and $noIcon.Count -eq 0) ($noIcon -join ', ')
 Check 'icons: an unknown title still gets a picture' ((Get-IconPath 'Something new') -match '^M')
 Check 'icons: paths use only drawing letters and numbers' (@($Icons.Values | Where-Object { $_ -notmatch '^[MLHVCAZ0-9. ]+$' }).Count -eq 0)
 Check 'tray tip: every state fits the 63-character limit' (@('alert', 'warn', 'ok', 'unknown' | Where-Object { (Get-TrayTip $_).Length -gt 63 }).Count -eq 0)
@@ -352,13 +352,15 @@ Check 'run08: scam check ok' ($chk['Scam check'].State -eq 'ok')
 Check 'run08: backups warn on the screenshot wording' ($chk['Backups'].State -eq 'warn')
 Check 'run08: security updates ok at 19 days' ($chk['Security updates'].State -eq 'ok')
 Check 'run08: windows 11 ok' ($chk['Windows'].State -eq 'ok')
-Check 'run08: hard drive ok when healthy' ($chk['Hard drive'].State -eq 'ok')
+Check 'run08: hard drive, wear and heat are one line; 62% wear needs a look' ($chk['Hard drive'].State -eq 'warn' -and $chk['Hard drive'].Text -eq '62% of its working life used.' -and -not $chk.ContainsKey('Drive life') -and -not $chk.ContainsKey('Cooling')) $chk['Hard drive'].Text
 Check 'run08: encryption ok when not encrypted' ($chk['Encryption'].State -eq 'ok')
 Check 'run08: battery 97% ok' ($chk['Battery'].State -eq 'ok' -and $chk['Battery'].Text -eq '97% of original capacity')
 Check 'run08: restart warns at 20 days (live boot time)' ($chk['Restart'].State -eq 'warn')
-Check 'run08: drive life warns at 62%' ($chk['Drive life'].State -eq 'warn')
+Check 'run08: antivirus line names the product that is switched on' ($chk['Antivirus'].State -eq 'ok' -and $chk['Antivirus'].Text -eq 'Microsoft Defender is on and up to date') $chk['Antivirus'].Text
+Check 'run08: storage line carries free and total for the bar' ($chk['Storage'].Text -match '\d+ GB free of \d+ GB' -and (Get-StorageUse $chk['Storage'].Text) -ge 0) $chk['Storage'].Text
+Check 'run08: always-shown list is sent to the tray' ((Get-CoreTitles $r) -join ',' -eq 'Scam check,Antivirus,Backups,Security updates,Storage,Restart')
 Check 'run08: broadband warns when slow' ($chk['Broadband'].State -eq 'warn' -and $chk['Broadband'].Text -match '8 Mbps')
-Check 'run08: internet settings ok' ($chk['Internet settings'].State -eq 'ok')
+Check 'run08: internet settings are part of the scam check, not a line of their own' (-not $chk.ContainsKey('Internet settings') -and $chk['Scam check'].Text -eq 'No remote-control tools found, and no signs of tampering') $chk['Scam check'].Text
 Check 'run08: plan block carries member, tier and shop phone' ((Get-Val $r 'plan' 'member') -eq 'Backed Test Customer' -and (Get-Val $r 'plan' 'tier') -eq 'Backed Complete' -and (Get-Val $r 'plan' 'phone') -eq '01923 549008')
 Check 'run08: portal link carried through' ((Get-Val $r 'plan' 'portal') -eq 'https://technicalmerritt.syncromsp.com/portal/x')
 Check 'run08: message id and text' ((Get-Val $r 'message' 'id') -match '^[0-9A-F]{12}$' -and (Get-Val $r 'message' 'text') -match 'Monday 21 December')
@@ -457,6 +459,34 @@ $StatusFile = Join-Path $cr.Data 'status.ini'
 $h = Read-Status
 Check 'run08 comet: 20 days without a backup is action needed' (((Get-Checks $h) | Where-Object Title -eq 'Backups').State -eq 'alert' -and (Get-Overall $h) -eq 'alert')
 $env:BT_COMET = ''
+
+# --- home screen structure: what always shows, what is tucked away
+function It($state, $title, $text = 'x') { [pscustomobject]@{ State = $state; Title = $title; Text = $text } }
+$core = @('Scam check', 'Antivirus', 'Backups', 'Security updates', 'Storage', 'Restart')
+$all = @((It 'ok' 'Scam check'), (It 'ok' 'Antivirus'), (It 'busy' 'Backups'), (It 'ok' 'Security updates'), (It 'ok' 'Storage'), (It 'ok' 'Windows'), (It 'warn' 'Battery'), (It 'ok' 'Encryption'), (It 'ok' 'Restart'), (It 'ok' 'Broadband'))
+$sp = Split-Checks $all $core
+Check 'home: a problem outside the always-shown list comes to the top' ($sp.Main[0].Title -eq 'Battery')
+Check 'home: the always-shown lines follow, in their own order' ((($sp.Main | Select-Object -Skip 1).Title -join ',') -eq ($core -join ','))
+Check 'home: everything else that is fine is tucked away' ((@($sp.Other).Title -join ',') -eq 'Windows,Encryption,Broadband')
+Check 'home: Windows 11 no longer takes a line of its own' (@($sp.Main | Where-Object Title -eq 'Windows').Count -eq 0)
+$sp2 = Split-Checks @((It 'warn' 'Windows'), (It 'ok' 'Scam check')) $core
+Check 'home: Windows 10 does show, because it needs attention' ($sp2.Main[0].Title -eq 'Windows' -and @($sp2.Other).Count -eq 0)
+Check 'home: label counts the tucked-away checks' ((Get-OtherLabel 3) -eq '3 other checks: all fine' -and (Get-OtherLabel 1) -eq '1 other check: all fine')
+Check 'home: built-in list is used when script 08 sends none' ((Get-CoreTitles @{}) -contains 'Storage' -and (Get-CoreTitles @{}).Count -eq 6)
+Check 'storage bar: 118 free of 476 is 75% used' ((Get-StorageUse '118 GB free of 476 GB') -eq 75)
+Check 'storage bar: works inside a warning sentence' ((Get-StorageUse 'Getting full: 6 GB free of 238 GB. Free up space soon.') -eq 97)
+Check 'storage bar: no figures, no bar' ((Get-StorageUse 'Healthy') -eq -1)
+$c = Get-StorageCheck 120GB 476GB
+Check 'storage: plenty of room is OK' ($c.State -eq 'ok' -and $c.Text -eq '120 GB free of 476 GB')
+Check 'storage: under 10 GB free needs a look' ((Get-StorageCheck 8GB 120GB).State -eq 'warn')
+Check 'storage: under 3 GB free is action needed' ((Get-StorageCheck 2GB 238GB).State -eq 'alert' -and (Get-StorageCheck 2GB 238GB).Text -match '2 GB free of 238 GB')
+Check 'storage: a small free share on a big drive needs a look' ((Get-StorageCheck 60GB 1000GB).State -eq 'warn')
+function Av($name, $state) { [pscustomobject]@{ displayName = $name; productState = $state } }
+Check 'antivirus: the installed product is named ahead of the built-in one' ((Get-AntivirusCheck @((Av 'Windows Defender' 397568), (Av 'Emsisoft Anti-Malware' 266240))).Text -eq 'Emsisoft Anti-Malware is on and up to date')
+Check 'antivirus: built-in one is named when it is the only one on' ((Get-AntivirusCheck @((Av 'Windows Defender' 397568), (Av 'Old AV' 262144))).Text -eq 'Windows Defender is on and up to date')
+Check 'antivirus: nothing switched on is action needed' ((Get-AntivirusCheck @((Av 'Old AV' 262144))).State -eq 'alert')
+Check 'antivirus: updates behind needs a look' ((Get-AntivirusCheck @((Av 'Emsisoft Anti-Malware' 266256))).State -eq 'warn')
+Check 'antivirus: nothing reported means no line, not a false alarm' ($null -eq (Get-AntivirusCheck @()))
 
 # --- Fix my printer
 Check 'printer: plain description when nothing has been asked' ((Get-PrinterNote $false '').State -eq 'info' -and (Get-PrinterNote $false '').Text -match 'cancelled')

@@ -1,6 +1,6 @@
 # Backed tray v2
 
-Status: built and logic-tested on Linux (PowerShell 7), 180 checks passing. **The window, the tray
+Status: built and logic-tested on Linux (PowerShell 7), 201 checks passing. **The window, the tray
 icon and everything Windows-only have not been run on Windows since this round of changes.** Test on
 LAPTOP-G2LH868V before anything goes near a member's PC. See `TEST-CHECKLIST.md`.
 
@@ -73,6 +73,31 @@ tools when you need them.
 - **Backup day limits:** "Needs a look" after 4 days without a backup, "Action needed" after 14 (`$BackupWarnDays`, `$BackupAlertDays` in script 08). Change them if members' PCs are often off for longer.
 - **TM Toolset on the PC:** whether any of its checks can run without a screen, so they can be Syncro scripts.
 
+## What the home screen shows
+
+Six lines always show, because their answer changes and matters:
+
+| Line | Where it comes from |
+|---|---|
+| Scam check | Remote-control tools (script field) plus the internet-settings tampering check from script 12. |
+| Antivirus | Read on the PC by script 08 from Windows Security, so it names whichever product is switched on (Emsisoft, Defender or another) and warns if it is off or its updates are behind. No key needed. |
+| Backups | Backed Up (Comet) when linked, otherwise the old "Backup status" field. |
+| Security updates | As before. |
+| Storage | Read on the PC by script 08. Shown as a bar. Amber under 10 GB or 8% free, red under 3 GB or 3%. "Free up space" button. |
+| Restart | As before. |
+
+Every other line (Windows, Hard drive, Encryption, Battery, Wi-Fi, Broadband) shows **only when it needs
+attention**. While they are fine they sit under one line, "N other checks: all fine", which opens to
+list them. So a Windows 11 PC no longer shows a permanent "Windows 11, still supported" tick, but a
+Windows 10 PC still gets the warning.
+
+Hard drive, Drive life and Cooling are now one "Hard drive" line. Internet settings is part of Scam check.
+
+To change which lines always show, edit `$AlwaysShown` near the top of script 08.
+
+Not built: figures from the Emsisoft cloud console (last scan, threats blocked). That would be a
+server-side link like the Comet one, with its key on John's machine only.
+
 ## Quick fixes (in the tray)
 
 A "Quick fixes" button on the home screen and in the right-click menu. Everything except the printer fix runs as the member
@@ -142,7 +167,7 @@ Limits and things not proven:
 ## Testing
 
 Run `powershell -ExecutionPolicy Bypass -File .\tests\logic-tests.ps1` from `backed-v2`.
-Last run on Linux (PowerShell 7): 180 passed, 0 failed. The earlier version passed 82 of 82 on
+Last run on Linux (PowerShell 7): 201 passed, 0 failed. The earlier version passed 82 of 82 on
 Windows PowerShell 5.1; this version has not been run there yet. The tests do not cover the window,
 the tray icon, the screen picture, the restart button, the scheduled task, or any real Syncro call.
 To look at the window without installing anything:

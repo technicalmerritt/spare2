@@ -135,6 +135,42 @@ function Sort-Checks {
     return ,$out
 }
 
+# The lines that always show. Script 08 can send its own list ([status] core=...).
+function Get-CoreTitles {
+    param($S)
+    $v = Get-Val $S 'status' 'core' ''
+    if ($v) { return ,@($v -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+    return ,@('Scam check', 'Antivirus', 'Backups', 'Security updates', 'Storage', 'Restart')
+}
+
+# Home screen: Main = the always-shown lines plus anything needing attention (problems first).
+# Other = everything else that is fine, gathered under one quiet line.
+function Split-Checks {
+    param($Items, $Core)
+    $main = @(); $other = @()
+    foreach ($it in @($Items)) {
+        $fine = ((Get-Style $it.State).Rank -eq 0)
+        if (-not $fine -or @($Core) -contains $it.Title) { $main += $it } else { $other += $it }
+    }
+    return @{ Main = (Sort-Checks $main); Other = $other }
+}
+
+# "118 GB free of 476 GB" -> how full the drive is, as a whole percentage. -1 when not found.
+function Get-StorageUse {
+    param([string]$Text)
+    if ($Text -match '(\d+) GB free of (\d+) GB') {
+        $free = [double]$Matches[1]; $total = [double]$Matches[2]
+        if ($total -gt 0 -and $free -le $total) { return [int][Math]::Round(100 * ($total - $free) / $total) }
+    }
+    return -1
+}
+
+function Get-OtherLabel {
+    param([int]$Count)
+    if ($Count -eq 1) { return '1 other check: all fine' }
+    return "$Count other checks: all fine"
+}
+
 # Plain-English "what this check is" text, from the [explain] section: eN = "Title|text"
 function Get-Explain {
     param($S, [string]$Title)
@@ -152,6 +188,8 @@ $Icons = @{
     'Backups'           = 'M7 18 H17 A4 4 0 0 0 17.5 10.1 A5.5 5.5 0 0 0 7 9.5 A4.3 4.3 0 0 0 7 18 Z M12 16 V11.5 M10 13.2 L12 11.2 L14 13.2'
     'Security updates'  = 'M12 4 V14 M8 10.5 L12 14.5 L16 10.5 M5 18.5 H19'
     'Windows'           = 'M4 4 H11 V11 H4 Z M13 4 H20 V11 H13 Z M4 13 H11 V20 H4 Z M13 13 H20 V20 H13 Z'
+    'Antivirus'         = 'M12 3 L19 6 V11 C19 15.5 16 19 12 21 C8 19 5 15.5 5 11 V6 Z M12 8.5 V15.5 M8.5 12 H15.5'
+    'Storage'           = 'M5 6 A7 2.5 0 0 0 19 6 A7 2.5 0 0 0 5 6 Z M5 6 V18 A7 2.5 0 0 0 19 18 V6 M5 12 A7 2.5 0 0 0 19 12'
     'Hard drive'        = 'M4 14 H20 V19 H4 Z M4 14 L6.5 5 H17.5 L20 14 M16.5 16.5 H17'
     'Encryption'        = 'M6 11 H18 V20 H6 Z M8.5 11 V8 A3.5 3.5 0 0 1 15.5 8 V11 M12 14.5 V16.5'
     'Battery'           = 'M3 8 H18 V16 H3 Z M21 10.5 V13.5 M6 10.5 V13.5 M9 10.5 V13.5 M12 10.5 V13.5'
@@ -846,6 +884,13 @@ function New-Row {
     $btns = New-Object Windows.Controls.StackPanel
     $btns.Orientation = 'Horizontal'; $btns.Margin = '0,8,0,0'
     $gap = '0,0,8,0'
+    if ($Item.Title -eq 'Storage') {
+        $sb = New-Object Windows.Controls.Button
+        $sb.Content = 'Free up space'; $sb.Padding = '12,5'; $sb.Margin = $gap
+        $sb.Background = [Windows.Media.Brushes]::White; $sb.BorderBrush = & $Brush '#CBD5E0'
+        $sb.Add_Click({ Open-Settings 'ms-settings:storagesense' })
+        [void]$btns.Children.Add($sb)
+    }
     if ($Item.Title -eq 'Restart') {
         $rb = New-Object Windows.Controls.Button
         $rb.Content = 'Restart now'; $rb.Padding = '12,5'; $rb.Margin = $gap
@@ -876,6 +921,28 @@ function New-Row {
     if ($btns.Children.Count -gt 0) { [void]$detail.Children.Add($btns) }
     [void]$mid.Children.Add($t)
     [void]$mid.Children.Add($x)
+    # Storage: a bar showing how full the drive is
+    $use = if ($Item.Title -eq 'Storage') { Get-StorageUse $Item.Text } else { -1 }
+    if ($use -ge 0) {
+        $bar = New-Object Windows.Controls.Grid
+        $bar.Height = 10; $bar.Margin = '0,6,0,2'; $bar.MaxWidth = 360; $bar.HorizontalAlignment = 'Left'; $bar.Width = 360
+        foreach ($part in @([Math]::Max($use, 1), [Math]::Max(100 - $use, 1))) {
+            $cd = New-Object Windows.Controls.ColumnDefinition
+            $cd.Width = New-Object Windows.GridLength $part, ([Windows.GridUnitType]::Star)
+            [void]$bar.ColumnDefinitions.Add($cd)
+        }
+        $track = New-Object Windows.Controls.Border
+        $track.Background = & $Brush '#E2E8F0'; $track.CornerRadius = '5'
+        [Windows.Controls.Grid]::SetColumnSpan($track, 2)
+        $fill = New-Object Windows.Controls.Border
+        $fill.Background = & $Brush $(if ($Item.State -eq 'ok') { '#2B6CB0' } else { $style.Fill }); $fill.CornerRadius = '5'
+        [void]$bar.Children.Add($track)
+        [void]$bar.Children.Add($fill)
+        $cap = New-Object Windows.Controls.TextBlock
+        $cap.Text = "$use% used"; $cap.FontSize = 12; $cap.Foreground = & $Brush '#4A5568'
+        [void]$mid.Children.Add($bar)
+        [void]$mid.Children.Add($cap)
+    }
     [void]$mid.Children.Add($detail)
     [Windows.Controls.Grid]::SetColumn($mid, 1)
     [void]$grid.Children.Add($mid)
@@ -922,6 +989,52 @@ function New-Row {
     return $border
 }
 
+# One quiet line for everything else that is fine. Click it to see the list.
+function New-OtherRow {
+    param($Items)
+    $border = New-Object Windows.Controls.Border
+    $border.Padding = '4,10'; $border.Background = [Windows.Media.Brushes]::Transparent
+    $border.Cursor = [Windows.Input.Cursors]::Hand; $border.Focusable = $true
+    $outer = New-Object Windows.Controls.StackPanel
+    $head = New-Object Windows.Controls.DockPanel
+    $chev = New-Object Windows.Controls.TextBlock
+    $chev.Text = $Sym.Chevron; $chev.FontSize = 20; $chev.Foreground = & $Brush '#4A5568'
+    $chev.RenderTransformOrigin = '0.5,0.6'
+    [Windows.Controls.DockPanel]::SetDock($chev, 'Right')
+    [void]$head.Children.Add($chev)
+    $tick = New-Object Windows.Controls.TextBlock
+    $tick.Text = $Sym.Tick; $tick.FontWeight = 'Bold'; $tick.Foreground = & $Brush '#1E7B3A'; $tick.Width = 40
+    $tick.TextAlignment = 'Center'; $tick.VerticalAlignment = 'Center'
+    [void]$head.Children.Add($tick)
+    $label = New-Object Windows.Controls.TextBlock
+    $label.Text = Get-OtherLabel @($Items).Count; $label.Foreground = & $Brush '#2D3748'; $label.VerticalAlignment = 'Center'
+    [void]$head.Children.Add($label)
+    [void]$outer.Children.Add($head)
+    $list = New-Object Windows.Controls.StackPanel
+    $list.Visibility = 'Collapsed'; $list.Margin = '40,6,0,0'
+    foreach ($it in @($Items)) {
+        $line = New-Object Windows.Controls.TextBlock
+        $line.TextWrapping = 'Wrap'; $line.Margin = '0,3,0,3'; $line.Foreground = & $Brush '#4A5568'
+        $name = New-Object Windows.Documents.Run ($it.Title + ': ')
+        $name.FontWeight = 'SemiBold'; $name.Foreground = & $Brush '#193661'
+        [void]$line.Inlines.Add($name)
+        [void]$line.Inlines.Add((New-Object Windows.Documents.Run $it.Text))
+        [void]$list.Children.Add($line)
+    }
+    [void]$outer.Children.Add($list)
+    $border.Child = $outer
+    $border.Tag = @{ Detail = $list; Chev = $chev; Item = @{ Title = '(other checks)' } }
+    $border.Add_MouseLeftButtonUp({ param($s, $e) Set-RowOpen $s ($s.Tag.Detail.Visibility -ne 'Visible') })
+    $border.Add_KeyDown({
+        param($s, $e)
+        if ($e.Key -eq [Windows.Input.Key]::Return -or $e.Key -eq [Windows.Input.Key]::Space) {
+            Set-RowOpen $s ($s.Tag.Detail.Visibility -ne 'Visible'); $e.Handled = $true
+        }
+    })
+    if ($script:Open.ContainsKey('(other checks)')) { Set-RowOpen $border $true }
+    return $border
+}
+
 function Update-Home {
     $script:Overall = Get-Overall $script:S
     (G 'TxtHeadline').Text = Get-Headline $script:S $script:Overall
@@ -934,10 +1047,12 @@ function Update-Home {
     $checked = Get-Val $script:S 'status' 'updated' ''
     (G 'TxtChecked').Text = if ($checked) { "Last checked $checked" } else { '' }
 
-    $items = Sort-Checks (Get-Checks $script:S)
+    $items = Get-Checks $script:S
+    $split = Split-Checks $items (Get-CoreTitles $script:S)
     $box = G 'RowsHost'
     $box.Children.Clear()
-    foreach ($item in $items) { [void]$box.Children.Add((New-Row $item)) }
+    foreach ($item in $split.Main) { [void]$box.Children.Add((New-Row $item)) }
+    if (@($split.Other).Count -gt 0) { [void]$box.Children.Add((New-OtherRow $split.Other)) }
     (G 'TxtHint').Visibility = if ($items.Count -gt 0) { 'Visible' } else { 'Collapsed' }
 
     # A plain note when there is nothing to show yet, or when the checks are old
