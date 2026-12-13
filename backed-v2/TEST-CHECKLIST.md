@@ -7,7 +7,7 @@
 - Record each result as pass, fail or not run.
 
 ## Already done (Linux, PowerShell 7)
-`tests/logic-tests.ps1`: 115 passed, 0 failed. This covers the status reader, request files, the
+`tests/logic-tests.ps1`: 118 passed, 0 failed. This covers the status reader, request files, the
 waiting list, the screenshot file naming, plain-text conversion, link checks, the tray's layout
 names, ASCII-only files, script 08 run with stubs, and script 13 parsing and being read-only. It
 does not cover anything below.
@@ -15,7 +15,7 @@ does not cover anything below.
 ## 0. First, on the test laptop (no Syncro needed)
 | # | Step | Expected | Result |
 |---|---|---|---|
-| 0.1 | `git pull`, then `powershell -ExecutionPolicy Bypass -File .\tests\logic-tests.ps1` | 115 passed, 0 failed on Windows PowerShell 5.1 | |
+| 0.1 | `git pull`, then `powershell -ExecutionPolicy Bypass -File .\tests\logic-tests.ps1` | 118 passed, 0 failed on Windows PowerShell 5.1 | |
 | 0.2 | `powershell -Sta -ExecutionPolicy Bypass -File .\tray\BackedTray.ps1 -Preview` | Window opens. Logo in the header and title bar. No error text in the console | |
 | 0.3 | In the preview, open "Get help from John" and "Is this a scam?" | Forms open. (Sending needs the Backed folder, so it may say it could not be sent) | |
 

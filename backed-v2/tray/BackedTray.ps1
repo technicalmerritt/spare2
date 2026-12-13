@@ -143,6 +143,29 @@ function Get-Explain {
     return ''
 }
 
+# A small line drawing for each kind of check, shown on the left of its line. These are
+# 24 by 24 outlines (the same path language as the logo). An unknown title gets a plain "i".
+$Icons = @{
+    'Scam check'        = 'M12 3 L19 6 V11 C19 15.5 16 19 12 21 C8 19 5 15.5 5 11 V6 Z M9 12 L11.2 14.2 L15 10'
+    'Backups'           = 'M7 18 H17 A4 4 0 0 0 17.5 10.1 A5.5 5.5 0 0 0 7 9.5 A4.3 4.3 0 0 0 7 18 Z M12 16 V11.5 M10 13.2 L12 11.2 L14 13.2'
+    'Security updates'  = 'M12 4 V14 M8 10.5 L12 14.5 L16 10.5 M5 18.5 H19'
+    'Windows'           = 'M4 4 H11 V11 H4 Z M13 4 H20 V11 H13 Z M4 13 H11 V20 H4 Z M13 13 H20 V20 H13 Z'
+    'Hard drive'        = 'M4 14 H20 V19 H4 Z M4 14 L6.5 5 H17.5 L20 14 M16.5 16.5 H17'
+    'Encryption'        = 'M6 11 H18 V20 H6 Z M8.5 11 V8 A3.5 3.5 0 0 1 15.5 8 V11 M12 14.5 V16.5'
+    'Battery'           = 'M3 8 H18 V16 H3 Z M21 10.5 V13.5 M6 10.5 V13.5 M9 10.5 V13.5 M12 10.5 V13.5'
+    'Restart'           = 'M19 12 A7 7 0 1 1 16.9 7 M17 3 V7.2 H12.8'
+    'Drive life'        = 'M4 17 A8 8 0 1 1 20 17 M12 17 L15.5 10.5'
+    'Cooling'           = 'M12 4 A2 2 0 0 1 14 6 V13.3 A4 4 0 1 1 10 13.3 V6 A2 2 0 0 1 12 4 Z M12 9 V16'
+    'Internet settings' = 'M12 3 A9 9 0 1 0 12 21 A9 9 0 1 0 12 3 Z M3 12 H21 M12 3 C8.5 7 8.5 17 12 21 M12 3 C15.5 7 15.5 17 12 21'
+    'Wi-Fi'             = 'M3.5 9.5 A12 12 0 0 1 20.5 9.5 M6.5 13 A8 8 0 0 1 17.5 13 M9.5 16.3 A4 4 0 0 1 14.5 16.3 M12 19.5 H12.01'
+    'Broadband'         = 'M8 19 V5 M4.5 8.5 L8 5 L11.5 8.5 M16 5 V19 M12.5 15.5 L16 19 L19.5 15.5'
+}
+function Get-IconPath {
+    param([string]$Title)
+    if ($Icons.ContainsKey($Title)) { return $Icons[$Title] }
+    return 'M12 4 A8 8 0 1 0 12 20 A8 8 0 1 0 12 4 Z M12 11 V16 M12 8 H12.01'
+}
+
 function Get-Overall {
     param($S)
     $o = (Get-Val $S 'status' 'overall' 'unknown').ToLowerInvariant()
@@ -574,15 +597,19 @@ function New-Row {
         [void]$grid.ColumnDefinitions.Add($cd)
     }
 
-    $dot = New-Object Windows.Controls.Border
-    $dot.Width = 22; $dot.Height = 22; $dot.CornerRadius = '11'; $dot.Background = & $Brush $style.Fill
-    $dot.Margin = '0,0,12,0'; $dot.VerticalAlignment = 'Top'
-    $sym = New-Object Windows.Controls.TextBlock
-    $sym.Text = $style.Symbol; $sym.Foreground = [Windows.Media.Brushes]::White; $sym.FontWeight = 'Bold'
-    $sym.HorizontalAlignment = 'Center'; $sym.VerticalAlignment = 'Center'; $sym.FontSize = 12
-    $dot.Child = $sym
-    [Windows.Controls.Grid]::SetColumn($dot, 0)
-    [void]$grid.Children.Add($dot)
+    # Left: a picture of what the check is about
+    $pic = New-Object Windows.Shapes.Path
+    $pic.Stroke = & $Brush '#193661'; $pic.StrokeThickness = 1.8
+    $pic.StrokeStartLineCap = 'Round'; $pic.StrokeEndLineCap = 'Round'; $pic.StrokeLineJoin = 'Round'
+    try { $pic.Data = [Windows.Media.Geometry]::Parse((Get-IconPath $Item.Title)) } catch { Write-Log ('Icon failed: ' + $Item.Title) }
+    $cv = New-Object Windows.Controls.Canvas
+    $cv.Width = 24; $cv.Height = 24
+    [void]$cv.Children.Add($pic)
+    $vb = New-Object Windows.Controls.Viewbox
+    $vb.Width = 28; $vb.Height = 28; $vb.Margin = '0,2,12,0'; $vb.VerticalAlignment = 'Top'
+    $vb.Child = $cv
+    [Windows.Controls.Grid]::SetColumn($vb, 0)
+    [void]$grid.Children.Add($vb)
 
     $mid = New-Object Windows.Controls.StackPanel
     $t = New-Object Windows.Controls.TextBlock
@@ -632,11 +659,23 @@ function New-Row {
     [Windows.Controls.Grid]::SetColumn($mid, 1)
     [void]$grid.Children.Add($mid)
 
+    # Right: the result, as a tick, "!" or cross in a coloured circle, with the word beside it
+    $result = New-Object Windows.Controls.StackPanel
+    $result.Orientation = 'Horizontal'; $result.Margin = '10,2,10,0'; $result.VerticalAlignment = 'Top'
+    $dot = New-Object Windows.Controls.Border
+    $dot.Width = 22; $dot.Height = 22; $dot.CornerRadius = '11'; $dot.Background = & $Brush $style.Fill
+    $dot.Margin = '0,0,7,0'
+    $sym = New-Object Windows.Controls.TextBlock
+    $sym.Text = $style.Symbol; $sym.Foreground = [Windows.Media.Brushes]::White; $sym.FontWeight = 'Bold'
+    $sym.HorizontalAlignment = 'Center'; $sym.VerticalAlignment = 'Center'; $sym.FontSize = 12
+    $dot.Child = $sym
     $word = New-Object Windows.Controls.TextBlock
-    $word.Text = $style.Word; $word.FontSize = 12; $word.FontWeight = 'SemiBold'
-    $word.Foreground = & $Brush $style.Fill; $word.Margin = '10,3,10,0'; $word.VerticalAlignment = 'Top'
-    [Windows.Controls.Grid]::SetColumn($word, 2)
-    [void]$grid.Children.Add($word)
+    $word.Text = $style.Word; $word.FontSize = 13; $word.FontWeight = 'SemiBold'
+    $word.Foreground = & $Brush $style.Fill; $word.VerticalAlignment = 'Center'
+    [void]$result.Children.Add($dot)
+    [void]$result.Children.Add($word)
+    [Windows.Controls.Grid]::SetColumn($result, 2)
+    [void]$grid.Children.Add($result)
 
     $chev = New-Object Windows.Controls.TextBlock
     $chev.Text = $Sym.Chevron; $chev.FontSize = 20; $chev.Foreground = & $Brush '#4A5568'; $chev.VerticalAlignment = 'Top'

@@ -121,6 +121,11 @@ Check 'order: problems first, order kept inside each level' (((Sort-Checks $mixe
 Check 'order: an empty list stays empty' ((Sort-Checks @()).Count -eq 0)
 Check 'explain: text found by the line title' ((Get-Explain $st 'Backups') -eq 'A backup is a second copy of your files.')
 Check 'explain: unknown title gives nothing' ((Get-Explain $st 'Nope') -eq '')
+$titles08 = [regex]::Matches($s08Text, "Add-Check '\w+'\s+'([^']+)'") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+$noIcon = @($titles08 | Where-Object { -not $Icons.ContainsKey($_) })
+Check 'icons: every line script 08 can write has its own picture' ($titles08.Count -ge 13 -and $noIcon.Count -eq 0) ($noIcon -join ', ')
+Check 'icons: an unknown title still gets a picture' ((Get-IconPath 'Something new') -match '^M')
+Check 'icons: paths use only drawing letters and numbers' (@($Icons.Values | Where-Object { $_ -notmatch '^[MLHVCAZ0-9. ]+$' }).Count -eq 0)
 Check 'tray tip: every state fits the 63-character limit' (@('alert', 'warn', 'ok', 'unknown' | Where-Object { (Get-TrayTip $_).Length -gt 63 }).Count -eq 0)
 Check 'links: https is allowed' (Test-SafeUrl 'https://technicalmerritt.com/book?x=1')
 Check 'links: http, files and commands are refused' (-not (Test-SafeUrl 'http://example.com') -and -not (Test-SafeUrl 'file:///C:/notes.txt') -and -not (Test-SafeUrl 'https://a.com/" extra words') -and -not (Test-SafeUrl 'C:\Temp\notes.txt') -and -not (Test-SafeUrl ''))

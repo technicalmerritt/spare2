@@ -1,6 +1,6 @@
 # Backed tray v2
 
-Status: built and logic-tested on Linux (PowerShell 7), 115 checks passing. **The window, the tray
+Status: built and logic-tested on Linux (PowerShell 7), 118 checks passing. **The window, the tray
 icon and everything Windows-only have not been run on Windows since this round of changes.** Test on
 LAPTOP-G2LH868V before anything goes near a member's PC. See `TEST-CHECKLIST.md`.
 
@@ -14,7 +14,7 @@ LAPTOP-G2LH868V before anything goes near a member's PC. See `TEST-CHECKLIST.md`
 | `syncro/snippets/battery-band.ps1` | Battery grading from TM Toolset. Not used yet (see open decisions). |
 | `server/comet-sync.ps1` | Stub. Comet lookup, not built until the API token exists. |
 | `tests/logic-tests.ps1` | Automatic tests. |
-| `mockups/` | Panel mock-ups 1 to 8, with the real logo. Re-render with `node mockups/render.js`. |
+| `mockups/` | Panel mock-ups 1 to 9, with the real logo. Re-render with `node mockups/render.js`. |
 | `assets/` | Technical Merritt logo files (see below). |
 | `CUSTOM-FIELDS.md`, `SCRIPT-CHANGES.md`, `TEST-CHECKLIST.md` | Reference and test plan. |
 
@@ -82,7 +82,7 @@ tools when you need them.
 ## Testing
 
 Run `powershell -ExecutionPolicy Bypass -File .\tests\logic-tests.ps1` from `backed-v2`.
-Last run on Linux (PowerShell 7): 115 passed, 0 failed. The earlier version passed 82 of 82 on
+Last run on Linux (PowerShell 7): 118 passed, 0 failed. The earlier version passed 82 of 82 on
 Windows PowerShell 5.1; this version has not been run there yet. The tests do not cover the window,
 the tray icon, the screen picture, the restart button, the scheduled task, or any real Syncro call.
 To look at the window without installing anything:
