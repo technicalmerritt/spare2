@@ -6,6 +6,14 @@
   "SyncroKeyFile": "C:\\TM\\comet-sync\\syncro-key.txt",
   "FieldName": "Comet Backup",
   "LogFile": "C:\\TM\\comet-sync\\comet-sync.log",
+  "PlanField": "Backed Up plan",
+  "Plans": {
+    "250 GB": { "QuotaGB": 250, "ProductId": 23917006 },
+    "1 TB": { "QuotaGB": 1024, "ProductId": 23917007 }
+  },
+  "PlanAliases": {},
+  "ClosedTicketStatuses": ["Resolved"],
+  "TicketProblemType": "Backed",
   "Map": {
     "LAPTOP-G2LH868V": "bu-36707185"
   }

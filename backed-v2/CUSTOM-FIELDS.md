@@ -66,3 +66,5 @@ WhatsApp and booking are blank, so those items stay hidden.
 | Comet Backup | Asset | Text | `server/comet-sync.ps1` on John's machine | Script 08, variable `CometBackup` = `asset_custom_field_comet_backup` |
 
 Example value: `Backing up now, started 13 Dec 2026, 14:05. Last backup 12 Dec 2026, 03:10. 42 GB stored of 250 GB. Checked 13 Dec 2026, 14:10.`
+
+| Backed Up plan | Customer | Dropdown: `None`, `250 GB`, `1 TB` | John, by hand | `server/comet-sync.ps1` (sets the Comet storage limit, checks billing). The install script can read it as `customer_custom_field_backed_up_plan`. |

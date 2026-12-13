@@ -37,3 +37,4 @@ These notes apply to every Claude Code session working in `backed-v2/`. Read the
 - No PIN or technician mode. These were removed on purpose.
 - The Comet token and the Syncro API key live only in files on John's own machine, read by `server/comet-sync.ps1`. Never on a member's PC, never in the repo, never pasted into chat.
 - `server/comet-sync.ps1` changes nothing without `-Write`. It has not been run against the real Comet server or Syncro.
+- `comet-sync.ps1` may change one thing in Comet: a vault's storage limit, from the customer's "Backed Up plan" field. It must never lower a limit below what is stored, never delete or disable anything, and never edit an invoice, recurring invoice or product.

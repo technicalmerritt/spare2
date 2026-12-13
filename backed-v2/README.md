@@ -1,6 +1,6 @@
 # Backed tray v2
 
-Status: built and logic-tested on Linux (PowerShell 7), 201 checks passing. **The window, the tray
+Status: built and logic-tested on Linux (PowerShell 7), 241 checks passing. **The window, the tray
 icon and everything Windows-only have not been run on Windows since this round of changes.** Test on
 LAPTOP-G2LH868V before anything goes near a member's PC. See `TEST-CHECKLIST.md`.
 
@@ -156,6 +156,35 @@ Limits and things not proven:
 - If the link stops running, "Backing up now" drops off after an hour, and the day count keeps going
   from the last backup date, so a dead link shows up as a warning, not as a false "OK".
 
+### Backed Up plans (storage limit follows the customer's plan)
+
+Switched on by the `Plans` table in the config. Leave the table out and this part does nothing.
+
+- **Source of truth:** the Syncro customer field **Backed Up plan** (dropdown: `None`, `250 GB`, `1 TB`).
+- **Storage:** each run, the Comet vault limit is set to the plan's size. Raised straight away.
+  Never lowered below what is already stored: that is skipped and reported. `None` or blank changes
+  nothing in Comet. Nothing is ever deleted or switched off. An account with two vaults, or a shared
+  server-side limit, is left for you to set by hand.
+- **After a change** the profile is read back. If the limit did not take, or anything other than the
+  limit changed, the run stops with an error naming what changed.
+- **Billing is only read.** The customer's recurring invoices are checked for the plan's product. On a
+  mismatch one ticket is raised, titled `Backed Up billing: ...`, with a hidden note and no email. No
+  second ticket while one is open (any status other than those in `ClosedTicketStatuses`).
+- **Only customers with a matched Comet account are checked.** A customer billed for Backed Up with no
+  Comet account at all is not seen by this script.
+- A new size is one line in `Plans` plus the same value added to the dropdown.
+
+Syncro API token permissions now needed: Customers - View Detail; Assets - List/Search and Assets -
+Edit; Recurring Invoices - List (read only); Tickets - List/Search and Tickets - Create. The names
+are as Syncro's API reference gives them where I could read them; pick the nearest on the token page.
+
+Not proven against the real systems: every Comet and Syncro call, including the profile write
+(`set-user-profile`), whether Syncro returns the dropdown as its text or as a number (a number is
+reported as an unknown plan; map it under `PlanAliases`), whether the recurring invoice list includes
+its lines (the script asks for each invoice when it does not), and whether Syncro emails the customer
+when a ticket is created through the API. The full run is tested only against a fake Comet and a fake
+Syncro, on PowerShell 7, not Windows PowerShell 5.1.
+
 Where it can run: any always-on Windows PC (Windows PowerShell 5.1), or PowerShell 7 on Linux, for
 example in a small virtual machine or container on a TrueNAS server. Use file paths that suit that
 machine in the config. Its sums are tested on PowerShell 7 on Linux; the live calls are not.
@@ -171,7 +200,7 @@ machine in the config. Its sums are tested on PowerShell 7 on Linux; the live ca
 ## Testing
 
 Run `powershell -ExecutionPolicy Bypass -File .\tests\logic-tests.ps1` from `backed-v2`.
-Last run on Linux (PowerShell 7): 201 passed, 0 failed. The earlier version passed 82 of 82 on
+Last run on Linux (PowerShell 7): 241 passed, 0 failed. The earlier version passed 82 of 82 on
 Windows PowerShell 5.1; this version has not been run there yet. The tests do not cover the window,
 the tray icon, the screen picture, the restart button, the scheduled task, or any real Syncro call.
 To look at the window without installing anything:

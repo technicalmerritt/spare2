@@ -575,6 +575,131 @@ Check 'server: an unchanged line is not written again' (-not (Test-NeedsWrite 'L
 Check 'server: a changed line is written' (Test-NeedsWrite 'Last backup 11 Dec 2026, 03:10. Checked 13 Dec 2026, 09:00.' 'Last backup 12 Dec 2026, 03:10. Checked 13 Dec 2026, 14:00.' $n)
 Check 'server: a running line is refreshed so it does not go stale' ((Test-NeedsWrite 'Backing up now, started 13 Dec 2026, 13:00. No backup yet. Checked 13 Dec 2026, 13:20.' 'Backing up now, started 13 Dec 2026, 13:00. No backup yet. Checked 13 Dec 2026, 14:20.' $n) -and -not (Test-NeedsWrite 'Backing up now, started 13 Dec 2026, 13:00. No backup yet. Checked 13 Dec 2026, 14:05.' 'Backing up now, started 13 Dec 2026, 13:00. No backup yet. Checked 13 Dec 2026, 14:20.' $n))
 
+# --- Backed Up plans: the customer's plan field sets the storage limit; billing is checked
+$srvText = [IO.File]::ReadAllText($srvPath, [Text.Encoding]::UTF8)
+$cut = $srvText.Substring($srvText.IndexOf('# ---- Pure helpers'))
+Invoke-Expression ($cut.Substring(0, $cut.IndexOf('# ---- End of pure helpers')))
+$plans = '{"250 GB":{"QuotaGB":250,"ProductId":23917006},"1 TB":{"QuotaGB":1024,"ProductId":23917007}}' | ConvertFrom-Json
+function Prof($limitGB, $storedGB, $enabled = $true) {
+    ('{"Username":"bu-1","Destinations":{"v1":{"Description":"Vault","StorageLimitEnabled":' + $enabled.ToString().ToLower() + ',"StorageLimitBytes":' + [long]($limitGB * 1GB) + ',"Statistics":{"ClientProvidedSize":{"Size":' + [long]($storedGB * 1GB) + '}}}},"Devices":{"d1":{"FriendlyName":"PC-1"}}}') | ConvertFrom-Json
+}
+Check 'plan: names are matched whatever the capitals; None and blank mean no plan' ((Resolve-PlanName '1 tb' $plans $null) -eq '1 TB' -and (Resolve-PlanName 'None' $plans $null) -eq '' -and (Resolve-PlanName '' $plans $null) -eq '')
+Check 'plan: an unknown value is flagged, not guessed' ((Resolve-PlanName '500 GB' $plans $null) -eq '?500 GB')
+Check 'plan: a number from Syncro can be mapped to a name in the config' ((Resolve-PlanName '4411' $plans ('{"4411":"250 GB"}' | ConvertFrom-Json)) -eq '250 GB')
+$d = Get-QuotaDecision (Prof 250 21) '1 TB' $plans
+Check 'plan: upgrade 250 GB to 1 TB is set straight away' ($d.Action -eq 'set' -and $d.TargetBytes -eq 1024GB -and $d.DestId -eq 'v1') $d.Message
+$d = Get-QuotaDecision (Prof 1024 300) '250 GB' $plans
+Check 'plan: downgrade below what is stored is refused and reported' ($d.Action -eq 'refuse' -and $d.Message -match 'NOT lowered.*300 GB is already stored') $d.Message
+$d = Get-QuotaDecision (Prof 1024 21) '250 GB' $plans
+Check 'plan: downgrade is allowed when what is stored still fits' ($d.Action -eq 'set' -and $d.TargetBytes -eq 250GB)
+$d = Get-QuotaDecision (Prof 1024 21) '' $plans
+Check 'plan: None changes nothing in Comet and says so' ($d.Action -eq 'none' -and $d.Message -match 'Nothing changed in Comet')
+$d = Get-QuotaDecision (Prof 1024 21) '?500 GB' $plans
+Check 'plan: an unknown plan value changes nothing' ($d.Action -eq 'unknown' -and $d.Message -match "'500 GB' is not in the config")
+Check 'plan: the test customer (1024 GB set by hand, 21 GB stored, plan 1 TB) is left alone' ((Get-QuotaDecision (Prof 1024 21) '1 TB' $plans).Action -eq 'same')
+Check 'plan: a vault with no limit switched on gets one' ((Get-QuotaDecision (Prof 0 21 $false) '250 GB' $plans).Action -eq 'set')
+$two = '{"Destinations":{"v1":{"StorageLimitEnabled":false},"v2":{"StorageLimitEnabled":false}}}' | ConvertFrom-Json
+Check 'plan: two vaults on one account are left for John to set by hand' ((Get-QuotaDecision $two '250 GB' $plans).Action -eq 'skip')
+$a1 = Prof 250 21; $b1 = Prof 1024 21
+Check 'diff: a limit change shows as that one field' ((@(Get-JsonDiff $a1 $b1) -join ',') -eq 'Destinations.v1.StorageLimitBytes')
+Check 'diff: identical profiles show no difference' (@(Get-JsonDiff $a1 (Prof 250 21)).Count -eq 0)
+$b1.Devices.d1.FriendlyName = 'RENAMED'
+Check 'diff: any other change is caught as unexpected' ((@(Get-UnexpectedChanges @(Get-JsonDiff $a1 $b1) 'v1') -join ',') -eq 'Devices.d1.FriendlyName')
+Check 'diff: the limit fields and a ModifyTime stamp are expected' (@(Get-UnexpectedChanges @('Destinations.v1.StorageLimitBytes', 'Destinations.v1.StorageLimitEnabled', 'Destinations.v1.ModifyTime') 'v1').Count -eq 0)
+Check 'diff: the limit of a different vault is not expected' (@(Get-UnexpectedChanges @('Destinations.v2.StorageLimitBytes') 'v1').Count -eq 1)
+Check 'diff: a value re-read as a date stops the write' (@(Get-JsonDiff ([pscustomobject]@{ t = (Get-Date) }) ([pscustomobject]@{ t = (Get-Date) })).Count -eq 1)
+Check 'billing: plan and recurring invoice agree' ((Get-BillingVerdict '1 TB' $plans @(555, 23917007)) -eq '')
+Check 'billing: plan 1 TB but billed for 250 GB' ((Get-BillingVerdict '1 TB' $plans @(23917006)) -eq 'Backed Up billing: plan is 1 TB but billed for 250 GB')
+Check 'billing: plan set but not billed' ((Get-BillingVerdict '250 GB' $plans @(555)) -eq 'Backed Up billing: plan is 250 GB but it is not on the recurring invoice')
+Check 'billing: billed with plan None' ((Get-BillingVerdict '' $plans @(23917006)) -eq 'Backed Up billing: billed for 250 GB but plan is None')
+Check 'billing: plan None and not billed is fine' ((Get-BillingVerdict '' $plans @()) -eq '')
+Check 'billing: billed for both sizes is a mismatch' ((Get-BillingVerdict '1 TB' $plans @(23917006, 23917007)) -match 'also billed for 250 GB')
+function Tk($subject, $status) { [pscustomobject]@{ subject = $subject; status = $status } }
+Check 'ticket: an open billing ticket blocks a second one' (Test-OpenBillingTicket @((Tk 'Printer' 'New'), (Tk 'Backed Up billing: plan is 1 TB but billed for 250 GB' 'In Progress')))
+Check 'ticket: a resolved billing ticket does not block a new one' (-not (Test-OpenBillingTicket @((Tk 'Backed Up billing: x' 'Resolved'), (Tk 'Printer' 'New'))))
+Check 'server: never edits an invoice, a recurring invoice or a product' ($srvText -notmatch "Invoke-Syncro '(Put|Post|Delete)' [`"'](/schedules|/invoices|/products)" -and $srvText -notmatch 'line_items')
+Check 'server: never deletes or disables anything in Comet' ($srvText -notmatch 'delete-user|/job/cancel|StorageLimitEnabled = \$false|SuspendedTime')
+
+# --- the whole server script, run against a fake Comet server and a fake Syncro
+$fdir = Join-Path $tmp 'fake'
+New-Item -ItemType Directory -Path $fdir -Force | Out-Null
+[IO.File]::WriteAllText((Join-Path $fdir 'secret.txt'), 'not-a-real-secret', $Utf8NoBom)
+$cfgObj = [ordered]@{ CometUrl = 'https://comet.invalid'; CometAdminUser = 'syncro-installer'; CometSecretFile = (Join-Path $fdir 'secret.txt')
+    SyncroSubdomain = 'fake'; SyncroKeyFile = (Join-Path $fdir 'secret.txt'); FieldName = 'Comet Backup'
+    Plans = $plans; Map = @{ 'LAPTOP-G2LH868V' = 'bu-36707185' } }
+[IO.File]::WriteAllText((Join-Path $fdir 'config.json'), ($cfgObj | ConvertTo-Json -Depth 6), $Utf8NoBom)
+$state = [ordered]@{
+    profiles = [ordered]@{
+        'bu-36707185' = [ordered]@{ Username = 'bu-36707185'; AccountName = 'Test'; Extra = @('keep', 'me'); Destinations = [ordered]@{ v1 = [ordered]@{ Description = 'Vault'; StorageLimitEnabled = $true; StorageLimitBytes = [long]250GB; Statistics = @{ ClientProvidedSize = @{ Size = [long]21GB } } } }; Devices = @{ d1 = @{ FriendlyName = 'Some Other Name' } } }
+        'bu-2' = [ordered]@{ Username = 'bu-2'; Destinations = [ordered]@{ v9 = [ordered]@{ StorageLimitEnabled = $true; StorageLimitBytes = [long]1024GB; Statistics = @{ ClientProvidedSize = @{ Size = [long]400GB } } } }; Devices = @{ d2 = @{ FriendlyName = 'ANNE-PC' } } }
+    }
+    assets = @(
+        [ordered]@{ id = 1; name = 'LAPTOP-G2LH868V'; customer_id = 36707185; properties = [ordered]@{ 'Comet Backup' = ''; 'Battery health' = '97%' } },
+        [ordered]@{ id = 2; name = 'ANNE-PC'; customer_id = 222; properties = [ordered]@{ 'Battery health' = '80%' } }
+    )
+    plans = @{ '36707185' = '1 TB'; '222' = '250 GB' }
+    schedules = @{ '36707185' = @(@{ id = 71; paused = $false; lines = @(@{ product_id = 23917006 }) }); '222' = @(@{ id = 72; paused = $false; lines = @(@{ product_id = 23917006 }) }) }
+    tickets = @()
+}
+[IO.File]::WriteAllText((Join-Path $fdir 'state.json'), ($state | ConvertTo-Json -Depth 20), $Utf8NoBom)
+$fake = @'
+param([string]$Dir, [string]$Script, [string]$OnlyPC = '', [switch]$Write)
+$global:SF = Join-Path $Dir 'state.json'
+$global:S = Get-Content $global:SF -Raw | ConvertFrom-Json
+function Copy-Json($o) { return ($o | ConvertTo-Json -Depth 50 | ConvertFrom-Json) }
+function Invoke-RestMethod {
+    param($Method, $Uri, $Body, $Headers, $TimeoutSec, $ContentType)
+    $S = $global:S
+    Add-Content -LiteralPath (Join-Path (Split-Path $global:SF) 'calls.log') -Value "$Method $Uri"
+    $u = [string]$Uri
+    if ($u -like '*/list-users-full') { return (Copy-Json $S.profiles) }
+    if ($u -like '*/get-jobs-*') { return @() }
+    if ($u -like '*/get-user-profile') { return (Copy-Json $S.profiles.($Body.TargetUser)) }
+    if ($u -like '*/set-user-profile') { $S.profiles.($Body.TargetUser) = ($Body.ProfileData | ConvertFrom-Json); return [pscustomobject]@{ Status = 200; Message = 'OK' } }
+    if ($u -match '/customer_assets\?') { return [pscustomobject]@{ assets = @($S.assets); meta = [pscustomobject]@{ total_pages = 1 } } }
+    if ($u -match '/customer_assets/(\d+)$') {
+        $a = @($S.assets | Where-Object { $_.id -eq [int]$Matches[1] })[0]
+        if ("$Method" -eq 'Put') { $b = $Body | ConvertFrom-Json; foreach ($p in $b.properties.PSObject.Properties) { $a.properties | Add-Member -NotePropertyName $p.Name -NotePropertyValue $p.Value -Force } }
+        return [pscustomobject]@{ asset = (Copy-Json $a) }
+    }
+    if ($u -match '/customers/(\d+)$') { return [pscustomobject]@{ customer = [pscustomobject]@{ id = [int]$Matches[1]; properties = [pscustomobject]@{ 'Backed Up plan' = $S.plans.($Matches[1]) } } } }
+    if ($u -match '/schedules\?customer_id=(\d+)') { return [pscustomobject]@{ schedules = @($S.schedules.($Matches[1])); meta = [pscustomobject]@{ total_pages = 1 } } }
+    if ($u -match '/tickets\?customer_id=(\d+)') { $c = [int]$Matches[1]; return [pscustomobject]@{ tickets = @($S.tickets | Where-Object { $_.customer_id -eq $c }); meta = [pscustomobject]@{ total_pages = 1 } } }
+    if ($u -match '/tickets$' -and "$Method" -eq 'Post') { $b = $Body | ConvertFrom-Json; $S.tickets = @($S.tickets) + @([pscustomobject]@{ customer_id = $b.customer_id; subject = $b.subject; status = $b.status; quiet = [bool]$b.comments_attributes[0].do_not_email }); return [pscustomobject]@{ ticket = [pscustomobject]@{ id = 9 } } }
+    throw "fake server: unexpected call $Method $u"
+}
+$pass = @{ ConfigPath = (Join-Path $Dir 'config.json') }
+if ($OnlyPC) { $pass.OnlyPC = $OnlyPC }
+if ($Write) { $pass.Write = $true }
+$out = & $Script @pass 2>&1
+[IO.File]::WriteAllText($global:SF, ($global:S | ConvertTo-Json -Depth 50))
+$out
+'@
+$fakePath = Join-Path $fdir 'fake.ps1'
+[IO.File]::WriteAllText($fakePath, $fake, $Utf8NoBom)
+function Run-Fake([string[]]$Rest) {
+    Remove-Item (Join-Path $fdir 'calls.log') -ErrorAction SilentlyContinue
+    $o = (& $exe -NoProfile -ExecutionPolicy Bypass -File $fakePath -Dir $fdir -Script $srvPath @Rest 2>&1) -join "`n"
+    return [pscustomobject]@{ Out = $o; Calls = @(Get-Content (Join-Path $fdir 'calls.log') -ErrorAction SilentlyContinue); State = (Get-Content (Join-Path $fdir 'state.json') -Raw | ConvertFrom-Json) }
+}
+$r1 = Run-Fake @()
+Check 'fake run, dry: finishes' ($r1.Out -match 'Done\. Written: 0') $r1.Out
+Check 'fake run, dry: nothing is sent to Comet or Syncro that changes anything' (@($r1.Calls | Where-Object { $_ -match '^(Put|Post) https://fake' -or $_ -match 'set-user-profile' }).Count -eq 0) ($r1.Calls -join ' ; ')
+Check 'fake run, dry: says what it would do' ($r1.Out -match 'would change\. Limit 250 GB -> 1 TB' -and $r1.Out -match 'would raise a ticket: Backed Up billing: plan is 1 TB but billed for 250 GB' -and $r1.Out -match 'Would write, LAPTOP-G2LH868V')
+Check 'fake run, dry: the refused downgrade is reported' ($r1.Out -match 'bu-2.*NOT lowered: plan is 250 GB')
+Check 'fake run, dry: state is untouched' ([long]$r1.State.profiles.'bu-36707185'.Destinations.v1.StorageLimitBytes -eq 250GB -and @($r1.State.tickets).Count -eq 0)
+$r2 = Run-Fake @('-OnlyPC', 'LAPTOP-G2LH868V', '-Write')
+$pf = $r2.State.profiles.'bu-36707185'
+Check 'fake run, write one PC: limit raised to 1 TB and confirmed' ([long]$pf.Destinations.v1.StorageLimitBytes -eq 1024GB -and $r2.Out -match 'changed and confirmed') $r2.Out
+Check 'fake run, write one PC: the rest of the Comet profile is as it was' ($pf.AccountName -eq 'Test' -and (@($pf.Extra) -join ',') -eq 'keep,me' -and $pf.Devices.d1.FriendlyName -eq 'Some Other Name' -and [long]$pf.Destinations.v1.Statistics.ClientProvidedSize.Size -eq 21GB)
+Check 'fake run, write one PC: the other customer is not touched at all' ([long]$r2.State.profiles.'bu-2'.Destinations.v9.StorageLimitBytes -eq 1024GB -and @($r2.Calls | Where-Object { $_ -match 'customers/222|customer_assets/2$' }).Count -eq 0)
+Check 'fake run, write one PC: one quiet billing ticket raised' (@($r2.State.tickets).Count -eq 1 -and $r2.State.tickets[0].subject -eq 'Backed Up billing: plan is 1 TB but billed for 250 GB' -and $r2.State.tickets[0].quiet -and $r2.State.tickets[0].customer_id -eq 36707185)
+Check 'fake run, write one PC: the tray line now carries the new limit, other fields kept' ($r2.State.assets[0].properties.'Comet Backup' -match '21 GB stored of 1 TB' -and $r2.State.assets[0].properties.'Battery health' -eq '97%') $r2.State.assets[0].properties.'Comet Backup'
+$r3 = Run-Fake @('-Write')
+Check 'fake run, second write: no duplicate ticket for the first customer' (@($r3.State.tickets | Where-Object { $_.customer_id -eq 36707185 }).Count -eq 1 -and $r3.Out -match 'A ticket is already open')
+Check 'fake run, second write: downgrade still refused, limit unchanged' ([long]$r3.State.profiles.'bu-2'.Destinations.v9.StorageLimitBytes -eq 1024GB -and @($r3.Calls | Where-Object { $_ -match 'set-user-profile' }).Count -eq 0)
+Check 'fake run: no invoice, recurring invoice or product is ever written' (@(@($r2.Calls) + @($r3.Calls) | Where-Object { $_ -match '^(Put|Post|Delete) .*(schedules|invoices|products)' }).Count -eq 0)
+
 Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 Write-Output ''
 Write-Output "Passed: $script:pass   Failed: $script:fail"

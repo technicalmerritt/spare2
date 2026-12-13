@@ -10,7 +10,11 @@
          42 GB stored of 250 GB. Checked 13 Dec 2026, 14:10.
        Script 08 turns that line into the member's Backups line in the tray.
 
-  SAFE BY DEFAULT: without -Write it changes nothing. It only prints what it would write.
+    4. With a "Plans" table in the config: sets each Comet account's storage limit from the
+       customer's "Backed Up plan" field (never below what is stored), and checks the recurring
+       invoice carries that plan's product. A mismatch raises one ticket. Invoices are only read.
+
+  SAFE BY DEFAULT: without -Write it changes nothing anywhere. It only prints what it would do.
 
 .SETUP (once, on the machine that will run this)
   1. Copy comet-sync.ps1 and comet-sync.config.example.json to a folder only you can open,
@@ -152,6 +156,109 @@ function Get-DeviceMap {
     }
     return @{ Map = $map; Clashes = @($clash.Keys) }
 }
+# ---- Plans: the customer's "Backed Up plan" field decides the storage limit ---------------
+# Turns what Syncro returned for the field into a plan name from the config.
+# Returns '' for None or blank, the plan name when known, or '?<value>' when not recognised.
+function Resolve-PlanName {
+    param([string]$Value, $Plans, $Aliases)
+    $v = ($Value + '').Trim()
+    if ($Aliases -and $v -and $Aliases.PSObject.Properties[$v]) { $v = ([string]$Aliases.$v).Trim() }
+    if (-not $v -or $v -ieq 'None') { return '' }
+    if ($Plans) { foreach ($p in $Plans.PSObject.Properties) { if ($p.Name -ieq $v) { return $p.Name } } }
+    return '?' + $v
+}
+
+# What to do about one Comet account's storage limit. Never lowers it below what is stored.
+# Action: none (no plan) | unknown | same | set | refuse | skip
+function Get-QuotaDecision {
+    param($Profile, [string]$Plan, $Plans)
+    if (-not $Plan) { return @{ Action = 'none'; Message = 'Plan is None or blank. Nothing changed in Comet.' } }
+    if ($Plan.StartsWith('?')) { return @{ Action = 'unknown'; Message = "Plan value '$($Plan.Substring(1))' is not in the config. Nothing changed in Comet." } }
+    $gb = [double]$Plans.$Plan.QuotaGB
+    if ($gb -le 0) { return @{ Action = 'unknown'; Message = "Plan '$Plan' has no QuotaGB in the config. Nothing changed in Comet." } }
+    $target = [long]($gb * 1GB)
+    $dests = @(); if ($Profile.Destinations) { $dests = @($Profile.Destinations.PSObject.Properties) }
+    if ($dests.Count -eq 0) { return @{ Action = 'skip'; Message = 'The Comet account has no storage vault yet. Nothing changed.' } }
+    if ($dests.Count -gt 1) { return @{ Action = 'skip'; Message = "The Comet account has $($dests.Count) storage vaults. Set the limit by hand; nothing changed." } }
+    $d = $dests[0].Value
+    if ($d.StorageLimitID) { return @{ Action = 'skip'; Message = 'The vault uses a shared limit set on the Comet server. Nothing changed.' } }
+    $current = if ($d.StorageLimitEnabled) { [long]$d.StorageLimitBytes } else { 0 }
+    if ($d.StorageLimitEnabled -and $current -eq $target) { return @{ Action = 'same'; Message = "Limit already $(Format-Size $target)." } }
+    $stored = 0.0
+    if ($d.Statistics -and $d.Statistics.ClientProvidedSize) { $stored = [double]$d.Statistics.ClientProvidedSize.Size }
+    if ($stored -gt $target) {
+        return @{ Action = 'refuse'; Message = "NOT lowered: plan is $Plan ($(Format-Size $target)) but $(Format-Size $stored) is already stored. Sort this out with the customer." }
+    }
+    $from = if ($d.StorageLimitEnabled) { Format-Size $current } else { 'no limit' }
+    return @{ Action = 'set'; DestId = $dests[0].Name; TargetBytes = $target; Message = "Limit $from -> $(Format-Size $target) for plan $Plan." }
+}
+
+# Every place two pieces of parsed JSON differ, as a list of paths. Used to prove that a
+# profile written back to Comet changed in the limit fields and nowhere else.
+function Get-JsonDiff {
+    param($A, $B, [string]$Path = '')
+    if ($null -eq $A -and $null -eq $B) { return @() }
+    if ($null -eq $A -or $null -eq $B) { return @($Path) }
+    # A date here means PowerShell re-read a text value as a date, and would write it back in
+    # another form. Treat it as a difference so nothing is written.
+    if ($A -is [datetime] -or $B -is [datetime]) { return @("$Path (date value)") }
+    $aObj = $A -is [Management.Automation.PSCustomObject]; $bObj = $B -is [Management.Automation.PSCustomObject]
+    if ($aObj -or $bObj) {
+        if (-not ($aObj -and $bObj)) { return @($Path) }
+        $out = @(); $names = @($A.PSObject.Properties.Name) + @($B.PSObject.Properties.Name) | Select-Object -Unique
+        foreach ($n in $names) {
+            $pa = $A.PSObject.Properties[$n]; $pb = $B.PSObject.Properties[$n]
+            $sub = if ($Path) { "$Path.$n" } else { $n }
+            if (-not $pa -or -not $pb) { $out += $sub } else { $out += @(Get-JsonDiff $pa.Value $pb.Value $sub) }
+        }
+        return $out
+    }
+    $aArr = $A -is [array]; $bArr = $B -is [array]
+    if ($aArr -or $bArr) {
+        if (-not ($aArr -and $bArr) -or $A.Count -ne $B.Count) { return @($Path) }
+        $out = @()
+        for ($i = 0; $i -lt $A.Count; $i++) { $out += @(Get-JsonDiff $A[$i] $B[$i] "$Path[$i]") }
+        return $out
+    }
+    $sa = [Convert]::ToString($A, $Inv); $sb = [Convert]::ToString($B, $Inv)
+    if ($sa -cne $sb) { return @($Path) }
+    return @()
+}
+
+# After a limit change, only these paths may differ: the two limit fields of that vault,
+# and any "ModifyTime" stamp Comet updates by itself.
+function Get-UnexpectedChanges {
+    param([string[]]$Paths, [string]$DestId)
+    $ok = @("Destinations.$DestId.StorageLimitEnabled", "Destinations.$DestId.StorageLimitBytes")
+    return @($Paths | Where-Object { $_ -and $ok -notcontains $_ -and $_ -notmatch '(^|\.)ModifyTime$' })
+}
+
+# Billing: does the recurring invoice carry the product for the plan? Returns '' when it
+# matches, otherwise the ticket subject. $BilledIds = product ids on the recurring invoices.
+function Get-BillingVerdict {
+    param([string]$Plan, $Plans, $BilledIds)
+    $billed = @()
+    foreach ($p in $Plans.PSObject.Properties) { if (@($BilledIds) -contains [long]$p.Value.ProductId) { $billed += $p.Name } }
+    if ($Plan.StartsWith('?')) { return '' }      # an unknown plan value is reported, not ticketed
+    if (-not $Plan) {
+        if ($billed.Count) { return "Backed Up billing: billed for $($billed -join ' and ') but plan is None" }
+        return ''
+    }
+    if ($billed.Count -eq 0) { return "Backed Up billing: plan is $Plan but it is not on the recurring invoice" }
+    $wrong = @($billed | Where-Object { $_ -ne $Plan })
+    if ($billed -notcontains $Plan) { return "Backed Up billing: plan is $Plan but billed for $($wrong -join ' and ')" }
+    if ($wrong.Count) { return "Backed Up billing: plan is $Plan but also billed for $($wrong -join ' and ')" }
+    return ''
+}
+
+# One billing ticket at a time: is there one for this customer that is not closed yet?
+function Test-OpenBillingTicket {
+    param($Tickets, [string[]]$ClosedStatuses = @('Resolved'))
+    foreach ($t in @($Tickets)) {
+        if (([string]$t.subject) -like 'Backed Up billing:*' -and $ClosedStatuses -notcontains ([string]$t.status)) { return $true }
+    }
+    return $false
+}
 # ---- End of pure helpers ---------------------------------------------------------------
 
 function Say([string]$Text) {
@@ -223,7 +330,96 @@ do {
 } while ($page -le $pages -and $page -le 200)
 Say ("Syncro: {0} assets read." -f $assets.Count)
 
-# ---- 3. Work out each line, and write the ones that changed ----------------------------
+# ---- 3. Plans: storage limit follows the customer's "Backed Up plan"; billing is checked ----
+# Skipped entirely unless the config has a "Plans" table.
+$onlyName = $OnlyPC.Trim().ToUpperInvariant()
+if ($cfg.Plans) {
+    $planField = if ($cfg.PlanField) { [string]$cfg.PlanField } else { 'Backed Up plan' }
+    $closed = if ($cfg.ClosedTicketStatuses) { @($cfg.ClosedTicketStatuses) } else { @('Resolved') }
+    # Which customer owns each matched Comet account
+    $acct = @{}
+    foreach ($a in $assets) {
+        $pc = ([string]$a.name).Trim().ToUpperInvariant()
+        if (-not $pc -or -not $dm.Map.ContainsKey($pc)) { continue }
+        if ($onlyName -and $pc -ne $onlyName) { continue }
+        $u = $dm.Map[$pc].User
+        if (-not $acct.ContainsKey($u)) { $acct[$u] = @{ Customers = @(); PCs = @() } }
+        if ($a.customer_id -and $acct[$u].Customers -notcontains $a.customer_id) { $acct[$u].Customers += $a.customer_id }
+        $acct[$u].PCs += $pc
+    }
+    $doneCustomers = @{}
+    foreach ($u in @($acct.Keys | Sort-Object)) {
+        $who = "Comet account $u ($($acct[$u].PCs -join ', '))"
+        if ($acct[$u].Customers.Count -ne 1) { Say "Plan: $who belongs to $($acct[$u].Customers.Count) Syncro customers. Skipped."; continue }
+        $custId = $acct[$u].Customers[0]
+        try {
+            $cust = (Invoke-Syncro 'Get' "/customers/$custId").customer
+            $raw = ''
+            if ($cust.properties -and $cust.properties.PSObject.Properties[$planField]) { $raw = [string]$cust.properties.$planField }
+            $plan = Resolve-PlanName $raw $cfg.Plans $cfg.PlanAliases
+        } catch { Say "Plan: $who, customer $custId could not be read ($($_.Exception.Message)). Skipped."; continue }
+
+        # -- storage limit
+        $dec = Get-QuotaDecision $profiles.$u $plan $cfg.Plans
+        if ($dec.Action -ne 'set') { Say "Plan: $who, customer ${custId}: $($dec.Message)" }
+        elseif (-not $Write) { Say "Plan: $who, customer ${custId}: would change. $($dec.Message)" }
+        else {
+            # Work from a fresh copy of the profile, change two fields, send it back, read it again.
+            $fresh = Invoke-Comet '/api/v1/admin/get-user-profile' @{ TargetUser = $u }
+            $dec = Get-QuotaDecision $fresh $plan $cfg.Plans
+            if ($dec.Action -ne 'set') { Say "Plan: $who, customer ${custId}: $($dec.Message)" }
+            else {
+                $json = $fresh | ConvertTo-Json -Depth 100 -Compress
+                $before = $json | ConvertFrom-Json
+                $trip = @(Get-JsonDiff $fresh $before)
+                if ($trip.Count) { throw "STOPPED before writing. The Comet profile for $u does not survive being read and re-written unchanged (" + (($trip | Select-Object -First 5) -join ', ') + '). Nothing was changed.' }
+                $fresh.Destinations.($dec.DestId).StorageLimitEnabled = $true
+                $fresh.Destinations.($dec.DestId).StorageLimitBytes = $dec.TargetBytes
+                $res = Invoke-Comet '/api/v1/admin/set-user-profile' @{ TargetUser = $u; ProfileData = ($fresh | ConvertTo-Json -Depth 100 -Compress) }
+                if ($res.Status -and [int]$res.Status -ne 200) { throw "STOPPED. Comet refused the limit change for ${u}: $($res.Message)" }
+                $after = Invoke-Comet '/api/v1/admin/get-user-profile' @{ TargetUser = $u }
+                $odd = @(Get-UnexpectedChanges @(Get-JsonDiff $before $after) $dec.DestId)
+                $got = $after.Destinations.($dec.DestId)
+                if (-not $got.StorageLimitEnabled -or [long]$got.StorageLimitBytes -ne $dec.TargetBytes) { throw "STOPPED. The limit for $u did not take: Comet now shows $($got.StorageLimitBytes) bytes." }
+                if ($odd.Count) { throw "STOPPED. Changing the limit for $u also changed: " + (($odd | Select-Object -First 10) -join ', ') + '. Check that account in Comet before running this again.' }
+                $profiles.$u = $after
+                foreach ($k in @($dm.Map.Keys)) { if ($dm.Map[$k].User -eq $u) { $dm.Map[$k].Profile = $after } }
+                Say "Plan: $who, customer ${custId}: changed and confirmed. $($dec.Message)"
+            }
+        }
+
+        # -- billing: read-only check, one ticket on a mismatch
+        if ($doneCustomers.ContainsKey($custId)) { continue }
+        $doneCustomers[$custId] = $true
+        try {
+            $billed = @(); $pg = 1
+            do {
+                $sr = Invoke-Syncro 'Get' "/schedules?customer_id=$custId&page=$pg"
+                foreach ($sch in @($sr.schedules)) {
+                    if ($sch.paused) { continue }
+                    $lines = @($sch.lines)
+                    if ($lines.Count -eq 0) { $lines = @((Invoke-Syncro 'Get' "/schedules/$($sch.id)").schedule.lines) }
+                    foreach ($ln in $lines) { if ($ln -and $ln.product_id) { $billed += [long]$ln.product_id } }
+                }
+                $pgs = if ($sr.meta -and $sr.meta.total_pages) { [int]$sr.meta.total_pages } else { 1 }
+                $pg++
+            } while ($pg -le $pgs -and $pg -le 20)
+            $subject = Get-BillingVerdict $plan $cfg.Plans $billed
+            if (-not $subject) { Say "Billing: customer ${custId}: matches the plan."; continue }
+            $tk = @(); foreach ($tp in 1..3) { $tr = Invoke-Syncro 'Get' "/tickets?customer_id=$custId&page=$tp"; $tk += @($tr.tickets); if (-not $tr.meta -or $tp -ge [int]$tr.meta.total_pages) { break } }
+            if (Test-OpenBillingTicket $tk $closed) { Say "Billing: customer ${custId}: $subject. A ticket is already open."; continue }
+            if (-not $Write) { Say "Billing: customer ${custId}: would raise a ticket: $subject"; continue }
+            $body = "Raised by the Backed Up link (comet-sync). The customer's 'Backed Up plan' field and their recurring invoice do not agree. Nothing has been changed on any invoice. Fix the plan field or the recurring invoice, then resolve this ticket."
+            $new = @{ customer_id = $custId; subject = $subject; status = 'New'
+                      comments_attributes = @(@{ subject = 'Billing check'; body = $body; hidden = $true; do_not_email = $true; tech = 'Backed Up link' }) }
+            if ($cfg.TicketProblemType) { $new.problem_type = [string]$cfg.TicketProblemType }
+            [void](Invoke-Syncro 'Post' '/tickets' $new)
+            Say "Billing: customer ${custId}: ticket raised: $subject"
+        } catch { Say "Billing: customer ${custId} could not be checked ($($_.Exception.Message)). No ticket raised." }
+    }
+}
+
+# ---- 4. Work out each line, and write the ones that changed ----------------------------
 $written = 0; $same = 0; $would = 0
 foreach ($a in $assets) {
     $pc = ([string]$a.name).Trim().ToUpperInvariant()
@@ -237,7 +433,7 @@ foreach ($a in $assets) {
     if (-not $Write) { $would++; Say "Would write, $pc (Comet account $($m.User)): $line"; continue }
 
     # Send only the one field, then read the computer back and make sure nothing else moved.
-    [void](Invoke-Syncro 'Put' "/customer_assets/$($a.id)" @{ properties = @{ $field = $line } })
+    [void](Invoke-Syncro 'Put' "/customer_assets/$($a.id)" @{ name = $a.name; properties = @{ $field = $line } })
     $after = (Invoke-Syncro 'Get' "/customer_assets/$($a.id)").asset
     $lost = @()
     if ($a.properties) {
@@ -250,7 +446,7 @@ foreach ($a in $assets) {
     if ($lost.Count) {
         $restore = @{}
         foreach ($n in $lost) { $restore[$n] = $a.properties.$n }
-        [void](Invoke-Syncro 'Put' "/customer_assets/$($a.id)" @{ properties = $restore })
+        [void](Invoke-Syncro 'Put' "/customer_assets/$($a.id)" @{ name = $a.name; properties = $restore })
         throw ("STOPPED. Writing '$field' on $pc cleared other fields (" + ($lost -join ', ') + '). They have been put back. Do not schedule this script; tell whoever maintains it.')
     }
     $written++
