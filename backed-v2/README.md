@@ -97,7 +97,7 @@ How it gets there:
 
 1. `server/comet-sync.ps1` runs every 15 minutes on **your own always-on machine**. It reads accounts,
    devices and jobs from your Comet server, and writes one line per PC into the Syncro asset field
-   "Comet backup".
+   "Comet Backup".
 2. Script 08 on the member's PC reads that field (new variable `CometBackup`) and writes the Backups line.
 3. The tray shows it.
 
@@ -110,7 +110,7 @@ cannot be matched safely is skipped and listed in the log, never guessed.
 
 Set-up, in order (steps are also at the top of the script):
 
-1. Syncro: create the asset field **Comet backup** (text). On the **cloned** script 08, add the
+1. Syncro: create the asset field **Comet Backup** (text). On the **cloned** script 08, add the
    variable `CometBackup` = `asset_custom_field_comet_backup`.
 2. Comet: create an admin API token. Syncro: create an API token that can list and edit assets only.
 3. Copy the script and the example config to a private folder on your machine, fill the config in,

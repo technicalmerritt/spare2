@@ -5,7 +5,7 @@
   Every run it:
     1. Reads every account, device and backup job from the Comet server.
     2. Matches each Comet device to a Syncro computer by PC name.
-    3. Writes one line into that computer's asset field "Comet backup", such as
+    3. Writes one line into that computer's asset field "Comet Backup", such as
          Backing up now, started 13 Dec 2026, 14:05. Last backup 12 Dec 2026, 03:10.
          42 GB stored of 250 GB. Checked 13 Dec 2026, 14:10.
        Script 08 turns that line into the member's Backups line in the tray.
@@ -19,7 +19,7 @@
      only line of the file named in "CometTokenFile".
   3. Syncro: Admin > API Tokens > New token, with permission to list and edit assets only.
      Save it as the only line of the file named in "SyncroKeyFile".
-  4. Syncro: create the asset custom field "Comet backup" (text) on the computer asset type.
+  4. Syncro: create the asset custom field "Comet Backup" (text) on the computer asset type.
   5. Try it:   powershell -ExecutionPolicy Bypass -File comet-sync.ps1
      Then one PC only:   ... -File comet-sync.ps1 -OnlyPC LAPTOP-G2LH868V -Write
      Then schedule it every 15 minutes with -Write (Task Scheduler).
@@ -169,7 +169,7 @@ function Read-Secret([string]$Path, [string]$What) {
 if (-not (Test-Path -LiteralPath $ConfigPath)) { throw "Config file not found: $ConfigPath. Copy comet-sync.config.example.json and fill it in." }
 $cfg = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
 $script:LogFile = $cfg.LogFile
-$field = if ($cfg.FieldName) { [string]$cfg.FieldName } else { 'Comet backup' }
+$field = if ($cfg.FieldName) { [string]$cfg.FieldName } else { 'Comet Backup' }
 foreach ($need in 'CometUrl', 'CometAdminUser', 'CometTokenFile', 'SyncroSubdomain', 'SyncroKeyFile') {
     if (-not $cfg.$need) { throw "Config is missing '$need'." }
 }

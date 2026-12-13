@@ -107,7 +107,7 @@ does not cover anything below.
 | 6a.6a | Send a test page to a printer that is switched off, then **Fix printer**, Yes | Line says "Asked". After script 08 next runs: "cleared at HH:MM", the queue is empty, and printing works again | |
 | 6a.7 | Right-click the tray icon | "Quick fixes" is in the menu and opens the screen | |
 | 6a.8 | `comet-sync.ps1` with no switches, on your own machine | Prints "Would write" lines. Nothing changes in Syncro | |
-| 6a.9 | `comet-sync.ps1 -OnlyPC LAPTOP-G2LH868V -Write` | "Comet backup" filled on that one computer. No other field changed | |
+| 6a.9 | `comet-sync.ps1 -OnlyPC LAPTOP-G2LH868V -Write` | "Comet Backup" filled on that one computer. No other field changed | |
 | 6a.10 | After script 08 next runs on the laptop | Backups line shows the last backup date and space. During a backup: blue "Running now" | |
 
 ## 7. Not tested anywhere yet

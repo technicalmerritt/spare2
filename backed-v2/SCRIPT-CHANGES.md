@@ -37,7 +37,7 @@ before it goes into a test run.
   - `OneDrive is signed in, but your folders aren't being backed up yet.` (warns), or
   - `No backup found` / `No user profiles` (alert).
 - Script 08 matches these wordings, so a change of wording here will change the tray.
-- Script 03 and its field are untouched by the Backed Up link. The link uses its own field, "Comet backup", and its own optional variable in script 08, `CometBackup`. When that field has a line, it is shown as the Backups line in place of this one.
+- Script 03 and its field are untouched by the Backed Up link. The link uses its own field, "Comet Backup", and its own optional variable in script 08, `CometBackup`. When that field has a line, it is shown as the Backups line in place of this one.
 
 ## Script 11 (restart reminder)
 

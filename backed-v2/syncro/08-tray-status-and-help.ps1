@@ -35,7 +35,7 @@
     PortalLink     customer_custom_field_portal_link
   v2 optional, for members with Backed Up (Comet): add one more variable
     CometBackup    asset_custom_field_comet_backup
-  The asset field "Comet backup" is filled in by server\comet-sync.ps1 on John's own machine.
+  The asset field "Comet Backup" is filled in by server\comet-sync.ps1 on John's own machine.
   Leave the variable out and the Backups line works as before, from "Backup status".
   v2: "Fix my printer". When the tray leaves requests\fix-printer.fix, this script clears the
   print queue and restarts the print service, then reports back in a [fixes] section.
