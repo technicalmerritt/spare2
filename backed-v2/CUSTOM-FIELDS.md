@@ -1,52 +1,60 @@
-# Syncro custom fields for Backed v2
+# Syncro fields and script variables (v2)
 
-Phase 1 needs **one new field**. Everything else already exists, or is a Syncro
-script variable (not a custom field). Create the new field in Syncro, then tell
-Claude Code if the name differs.
+Script 08 uses the 15 existing script variables **exactly as named**. Do not rename or remove them:
+Syncro warns that this can break scheduled runs. Add new variables only.
 
-## New field to create
+## Script variables (script 08, all type "platform")
 
-| Where | Name (exact) | Type | Used by | What goes in it |
-|---|---|---|---|---|
-| Customer | `Comet username` | Text | Comet lookup (server job, not built yet) | The member's Comet user name, so the server can match them to their backup. |
+| Variable | Platform value | Used for |
+|---|---|---|
+| `RemoteTools` | `asset_custom_field_remote_tools_found` | Scam check row |
+| `Backup` | `asset_custom_field_backup_status` | Backups row |
+| `Battery` | `asset_custom_field_battery_health` | Battery row (expects `NN%`) |
+| `Win11` | `asset_custom_field_win11_ready` | Windows row |
+| `LastUpdate` | `asset_custom_field_last_update_installed` | Security updates row |
+| `DriveHealth` | `asset_custom_field_drive_health` | Hard drive row |
+| `BitLocker` | `asset_custom_field_bitlocker_status` | Encryption row |
+| `Snapshot` | `asset_custom_field_health_snapshot` | Declared in the live script, not used by v2 |
+| `Message` | `asset_custom_field_backed_message` | Message banner (id is a hash of the text) |
+| `Tier` | `customer_custom_field_backed` | Membership name |
+| `Since` | `customer_custom_field_backed_since` | Member since |
+| `Renewal` | `customer_custom_field_backed_renewal` | Renewal date |
+| `Devices` | `customer_custom_field_devices_covered` | Devices covered |
+| `MemberName` | `customer_business_name_or_customer_full_name` | Member name, ticket subjects |
+| `PortalLink` | `customer_custom_field_portal_link` | "Open the member portal" |
 
-## Existing fields the new scripts read
+Nothing else is a platform variable. The tray, the PIN and the shop details are set in the script
+itself, not in Syncro.
 
-These must already exist, with these names. Script 08 looks them up by name.
+## Optional new field
 
-| Where | Name | Read by | Expected value (examples) |
+| Field | Type | Needed? | Used for |
 |---|---|---|---|
-| Asset | `Remote tools found` | Scam check | `None`, or the name of a remote tool found |
-| Asset | `Backup status` | Backups | `Last backup 12 Dec 2026, 03:10. 42 GB stored of 250 GB.` or `OneDrive is signed in, but your folders aren't being backed up yet.` |
-| Asset | `Last update installed` | Security updates | `Up to date (last installed 19 days ago)` |
-| Asset | `Win11 ready` | Windows | `Windows 11, still supported` |
-| Asset | `Drive health` | Hard drive | `Healthy` |
-| Asset | `BitLocker status` | Encryption | `Not encrypted (normal for many home PCs)` |
-| Asset | `Battery health` | Battery | The percentage the battery holds, e.g. `97%` (script 02 writes it; see `syncro/snippets/battery-band.ps1`) |
-| Asset | `Health snapshot` | Headline | `Something needs a look` |
-| Asset | `Backed message` | Message (not yet shown) | Free text, can be blank |
-| Customer | `Backed` | Tier, subtitle | `Complete` |
-| Customer | `Backed since` | Membership | Date text |
-| Customer | `Backed renewal` | Membership | Date text |
-| Customer | `Devices covered` | Device allowance | `4`, `8` or `15` (the allowance for the tier) |
+| `Tray status` (asset) | text | Only if `$WriteTrayStatusToAsset = $true` | One line: overall result, number of checks, time. Written with `Set-Asset-Field`. Off by default. |
 
-## Check these before launch
+`Set-Asset-Field` is called with `-Name` and `-Value`. Its exact signature in the Syncro module is
+**not verified**. Test it on LAPTOP-G2LH868V before switching the flag on.
 
-- **Field values may differ.** The scripts 01 to 07 and 09 to 12 write these
-  fields today, and I could not see their source. If a value is worded
-  differently, the row still shows, but it may show the wrong level. The
-  row rules are in `syncro/08-tray-status-and-help.ps1` (`Get-*Row` functions).
-- **Battery health** must hold the percentage left (for example `97%`), not
-  the wear. Script 02 must write it that way (see `SCRIPT-CHANGES.md`).
+## Reserved for later
 
-## Syncro script variables (not custom fields)
-
-Set these on script 08 in Syncro. Never put the key in the script file.
-
-| Variable | What it is |
+| Field | Used for |
 |---|---|
-| `ApiKey` | The Syncro API key. Secret. |
-| `AssetId` | The asset this PC belongs to. |
-| `CustomerId` | The customer that asset belongs to. |
+| `Comet username` (asset or customer, to be decided) | The Comet lookup. Not read by any v2 script; the lookup is a stub until John creates the API token. |
 
-Confirm the names Syncro passes for the asset and customer ids on the test laptop.
+## Files script 08 reads on the PC (not Syncro fields)
+
+Written by the other Backed scripts into `C:\ProgramData\TechnicalMerritt\Backed\health\`:
+
+| File | Read for | Keys used |
+|---|---|---|
+| `restart.json` | Restart row, restart banner | `days`, `nudgeId`, `nudgeTitle`, `nudgeText`, `nudgeAt` |
+| `weekly.json` | Drive life, cooling, internet, Wi-Fi, broadband rows | `drive.wearPct`, `drive.hot`, `internet.state`, `wifi.state`, `wifi.problems`, `wifi.ssid`, `wifi.signal`, `broadband.downMbps`, `broadband.upMbps` |
+
+The key names are the ones script 08 expects. They are **my assumption** and need checking against
+the live scripts 11 and 12 (see `SCRIPT-CHANGES.md`).
+
+## Customer-facing values
+
+The shop details in script 08 are constants, not fields:
+phone `01923 549008`, email `help@technicalmerritt.com`, website `https://technicalmerritt.com`.
+WhatsApp and booking are blank, so those items stay hidden.

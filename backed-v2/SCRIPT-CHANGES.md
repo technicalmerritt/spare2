@@ -1,61 +1,54 @@
 # Changes to the other Backed scripts
 
-**Important:** the source for scripts 01 to 07 and 09 to 12 is **not in this
-repository**. Those scripts live in Syncro. I could not read them, so the
-changes below are written as instructions for whoever edits them, and I have
-not changed any of those scripts. Each change lists what it depends on.
+Only script 08 is reworked in this round. The other live scripts are not in this repository,
+so what is below is what script 08 and the tray **depend on**. Check each against the live script
+before it goes into a test run.
 
-Rules for all of them (from the brief): clone a script before changing it; test
-the clone on LAPTOP-G2LH868V only; do not rename or remove existing script
-variables; do not change the live "Backed - Home" policy without John's approval.
+## Script 08 (reworked, in this repo)
 
-## Must change for Phase 1
+- Keeps the live status.ini format, request-file handling and 15 variables.
+- Adds `[tips]`, `[beforering]` and `[technician]` sections (the tray ignores anything it does not know).
+- Adds the technician checks: drive (`Get-PhysicalDisk`, `Get-StorageReliabilityCounter`), crashes
+  (Event IDs 1001 and 41 over 30 days, stop code decoded), network (default route, router ping,
+  name lookup, hosts file) and antivirus (SecurityCenter2, active bit 0x1000).
+- Backups rule widened: "not backed up", "not being backed up" or "signed in, but" now warn. The old
+  rule only matched "NOT backed up", which the screenshot wording did not.
+- Security updates rule accepts "N days ago" with or without brackets.
+- Installs the tray as a required file (no copy), adds `-Help` to the Start-menu shortcut,
+  retires the old v1 `BackedTray.exe` only once the new tray is running.
+- Sent-request folder: Users are removed from the ACL (they could otherwise change sent files).
+- Optional `Set-Asset-Field 'Tray status'`, off by default.
 
-### 02 Battery health
-- Paste the function in `syncro/snippets/battery-band.ps1`.
-- Write **the percentage the battery holds** into the asset field `Battery health`
-  (for example `97%`), using `Get-BatteryFieldText`.
-- Keep the wear figure in the script's own output if anything else reads it.
-- Test: a battery at 3% wear reads `97%`; 30% wear reads `Worn` in the verdict.
+## Script 02 (battery)
 
-### 03 Backup check
-- **Stop** writing a yes/no result into `Backup status`.
-- Leave the figures to the Comet server job (`server/comet-sync.ps1`, not built yet).
-  Until it exists, script 03 may keep its current result, but the text must
-  still say what it found, in plain words, and not just `yes` or `no`.
-- Target line when the server job is live: `Last backup 12 Dec 2026, 03:10. 42 GB stored of 250 GB.`
+- Write the battery health field as `NN%` (for example `97%`). Script 08 parses the leading number.
+- **Open decision:** the rule for "Battery" warnings. Script 08 warns below 60%. TM Toolset uses wear
+  bands. `syncro/snippets/battery-band.ps1` holds the TM Toolset bands and is not used yet.
 
-### 08 Tray status and help requests
-- Replace the whole script with `syncro/08-tray-status-and-help.ps1`.
-- Before you save: set `$TraySourceDir` to the folder where Syncro puts the
-  required file `BackedTray.ps1` (copy the path the current script 08 uses for
-  `BackedTray.exe`). Upload `tray/BackedTray.ps1` as that required file.
-- Set the script variables `ApiKey`, `AssetId`, `CustomerId` (see CUSTOM-FIELDS.md).
-- Check the edit block at the top: shop phone, "Before you ring" lines, tips,
-  and the PIN hash (placeholder 0000 until changed).
-- The old `BackedTray.exe` is removed only after the new tray is running.
-- The sign-in task is replaced with one that runs `BackedTray.ps1` hidden in STA mode.
+## Script 03 (backups)
 
-## Look at these (no change expected, but check the field values)
+- The Backup status field must say one of:
+  - a line starting `Last backup …` (healthy), or
+  - `OneDrive is signed in, but your folders aren't being backed up yet.` (warns), or
+  - `No backup found` / `No user profiles` (alert).
+- Script 08 matches these wordings, so a change of wording here will change the tray.
 
-| Script | Check |
-|---|---|
-| 01 Scam tripwire | Writes `Remote tools found`. `None` or blank = nothing found. |
-| 04 Monthly tidy-up | No change. |
-| 05 Health snapshot | Writes `Health snapshot`. Plain sentence, e.g. `Something needs a look`. |
-| 06 BitLocker key backup | No change. Do not put keys in any field the tray can show. |
-| 07 Account record | No change. |
-| 09 Monthly report | No change for Phase 1. |
-| 10 App updates (winget) | No change. |
-| 11 Restart reminder | Writes `health\restart.json`. Script 08 reads `daysSinceRestart` (a whole number). **Check the key name.** |
-| 12 Weekly checks | Writes `health\weekly.json`. Script 08 reads it but does not show it yet (Phase 2). |
+## Script 11 (restart reminder)
 
-## Unknown, to check on the test laptop
+- Write `health\restart.json` with `days` (days since the last proper restart) and, when a reminder
+  is set, `nudgeId`, `nudgeTitle`, `nudgeText` and `nudgeAt` (ISO time it was set).
+- **Check:** the key names above are assumed. Match them to the live script or change script 08.
 
-- `health\restart.json` key name (`daysSinceRestart` is assumed).
-- Whether Syncro's customer and asset records really expose custom fields as
-  `properties` (name to value). Script 08's `Get-Field` assumes so.
-- The Syncro request and field names used in script 08 (`/customer_assets`,
-  `/customers`, `/tickets`, `/tickets/{id}/comments`, priority names `Low`,
-  `Normal`, `High`). They are written from memory of the Syncro API and are not
-  tested. Confirm each one against the Syncro API docs or a test ticket.
+## Script 12 (weekly checks)
+
+- Write `health\weekly.json` with the keys listed in `CUSTOM-FIELDS.md`.
+- **Check:** same as script 11. The keys are assumed.
+
+## Scripts 01, 04–07, 09, 10
+
+No change needed for v2 as far as this round goes. Confirm the field values they write still match
+the platform variables in `CUSTOM-FIELDS.md`. Do not rename any field.
+
+## Not changed by this work
+
+- The live "Backed – Home" policy and any shared policy: unchanged, and not to be changed without John's approval.

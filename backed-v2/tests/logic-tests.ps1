@@ -1,155 +1,330 @@
-# Logic tests for BackedTray.ps1 and script 08. Loads the real functions from
-# both files (not copies) and checks them against values from the test laptop
-# screenshot. Does NOT open any window and does NOT call Syncro.
+# Logic tests for BackedTray.ps1 and script 08 (live-format version).
 #
-# Run:  pwsh -NoProfile -File tests\logic-tests.ps1   (or Windows PowerShell 5.1)
+# Part A loads the real tray functions (status reader, request writer, PIN check) and checks
+# them, plus source-level checks (font, colours, names in the XAML).
+# Part B runs the real script 08 in a child PowerShell with stubs for the Syncro module and
+# the Windows-only cmdlets. It writes real status.ini and request files, then the tray's own
+# reader reads them back. Nothing is sent to Syncro, and nothing is written outside a temp folder.
+#
+# Run:  pwsh -NoProfile -File tests/logic-tests.ps1      (Windows PowerShell 5.1 also works)
 # Exit code 0 = all passed.
+#
+# NOT covered here (needs Windows): the scheduled task, the Start-menu shortcut, icacls on real
+# folders, the WPF window and tray icon, Get-PhysicalDisk / SMART values, real Event Log entries,
+# and the real Syncro module. See TEST-CHECKLIST.md.
 
 $ErrorActionPreference = 'Stop'
-$here  = Split-Path -Parent $PSScriptRoot
-$tray  = Join-Path $here 'tray\BackedTray.ps1'
-$s08   = Join-Path $here 'syncro\08-tray-status-and-help.ps1'
-$tmp   = Join-Path ([IO.Path]::GetTempPath()) ('backed-tests-' + [guid]::NewGuid().ToString('N'))
+$here = Split-Path -Parent $PSScriptRoot
+$tray = Join-Path $here 'tray\BackedTray.ps1'
+$s08  = Join-Path $here 'syncro\08-tray-status-and-help.ps1'
+$tmp  = Join-Path ([IO.Path]::GetTempPath()) ('backed-tests-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tmp | Out-Null
-$script:fail = 0; $script:pass = 0
-function Check { param([string]$name, [bool]$ok, [string]$detail = '')
+$exe  = (Get-Process -Id $PID).Path
+$Utf8NoBom = New-Object System.Text.UTF8Encoding $false
+$Unicode   = New-Object System.Text.UnicodeEncoding($false, $true)
+$script:pass = 0; $script:fail = 0
+function Check {
+    param([string]$name, [bool]$ok, [string]$detail = '')
     if ($ok) { $script:pass++; Write-Output "PASS  $name" } else { $script:fail++; Write-Output "FAIL  $name  $detail" }
 }
 
-# ---- Load tray functions (status, requests, PIN) ----
 $trayText = [IO.File]::ReadAllText($tray, [Text.Encoding]::UTF8)
-$a = $trayText.IndexOf('#region Status file'); $b = $trayText.IndexOf('#region Window layout')
-$Utf8NoBom = New-Object System.Text.UTF8Encoding $false
-$Root = $tmp; $StatusFile = Join-Path $tmp 'status.ini'; $HistoryFile = Join-Path $tmp 'history.json'
-$PinFile = Join-Path $tmp 'pin.json'; $RequestDir = Join-Path $tmp 'requests'
-$Sym = @{ Tick = [string][char]0x2713; Cross = [string][char]0x2715; Bang = '!'; Info = 'i'; Chevron = '>'; Dash = '-'; Pound = 'GBP' }
-$RowOrder = @('scam', 'backup', 'updates', 'windows', 'drive', 'encryption', 'battery', 'restart')
+$s08Text  = [IO.File]::ReadAllText($s08, [Text.Encoding]::UTF8)
+
+# ============================================================================================
+# Part A: tray functions
+# ============================================================================================
+$Sym = @{ Tick = [string][char]0x2713; Cross = [string][char]0x2715; Bang = '!'; Info = 'i'
+          Chevron = [string][char]0x203A; Dash = [string][char]0x2013; Dot = [string][char]0x2022 }
+$StatusFile = Join-Path $tmp 'status.ini'
+$PinFile    = Join-Path $tmp 'pin.json'
+$RequestDir = Join-Path $tmp 'requests'
+# Load the status, request and PIN functions from the real tray file (not copies).
+$a = $trayText.IndexOf('# ---- Status file'); $b = $trayText.IndexOf('# ---- Window layout')
+if ($a -lt 0 -or $b -le $a) { throw 'Could not find the status/request/PIN section in BackedTray.ps1' }
 Invoke-Expression $trayText.Substring($a, $b - $a)
 
-# ---- Load script 08 functions (config, row rules, request mapping, status writer) ----
-$s08Text = [IO.File]::ReadAllText($s08, [Text.Encoding]::UTF8)
-$a2 = $s08Text.IndexOf('#region ===== EDIT HERE'); $b2 = $s08Text.IndexOf('function Process-Requests')
-$AssetId = '4321'; $CustomerId = '99'
-$Utf8NoBom = New-Object System.Text.UTF8Encoding $false
-$ApiKey = 'not-used-in-tests'
-$SyncroHome = 'https://technicalmerritt.syncromsp.com/'
-# Load the config block and the helper and rule functions. The Windows path
-# constants in 'Fixed settings' are skipped, so this runs on Linux too.
-$cfgEnd = $s08Text.IndexOf('#endregion', $a2)
-Invoke-Expression $s08Text.Substring($a2, $cfgEnd - $a2)
-$h1 = $s08Text.IndexOf('#region Helpers')
-Invoke-Expression $s08Text.Substring($h1, $b2 - $h1)
+# --- status.ini in the live format (UTF-16 with BOM, as script 08 writes it)
+$ini = @'
+[plan]
+member=Backed Test Customer
+tier=Backed Complete
+since=01 Nov 2026
+renewal=01 Nov 2027
+devices=4
+phone=01923 549008
+email=help@technicalmerritt.com
+portal=https://technicalmerritt.syncromsp.com/portal/x
+[status]
+overall=warn
+updated=13 Dec 2026, 15:46
+[checks]
+count=2
+item1=warn|Backups|OneDrive is signed in, but your folders aren't being backed up yet.
+item2=ok|Scam check|No remote-control tools found
+[history]
+count=2
+h1=13 Dec 2026 10:02|help||Printer FAILTEST
+h2=12 Dec 2026 09:00|scam|4321|Call from someone claiming to be Microsoft
+[message]
+id=ab12cd34ef56
+title=A message from John
+text=We are closed on Monday 21 December.
+[nudge]
+id=
+kind=restart
+title=
+text=
+[tips]
+tip1=Hang up on remote-access calls.
+[beforering]
+line1=Opening hours: Monday to Friday 9am to 5pm.
+[technician]
+count=1
+item1=alert|Drive: NVMe Test SSD|Healthy, 85% worn, 41 C
+'@
+[IO.File]::WriteAllText($StatusFile, $ini, $Unicode)
+$st = Read-Status
+Check 'reader: UTF-16 status read' ($st.Count -gt 0)
+Check 'reader: plan member and tier' ((Get-Val $st 'plan' 'member') -eq 'Backed Test Customer' -and (Get-Val $st 'plan' 'tier') -eq 'Backed Complete')
+Check 'reader: plan phone is the shop number' ((Get-Val $st 'plan' 'phone') -eq '01923 549008')
+Check 'reader: overall warn' ((Get-Overall $st) -eq 'warn')
+Check 'reader: checks parse as state|title|detail' ((Get-Checks $st).Count -eq 2 -and (Get-Checks $st)[0].Title -eq 'Backups' -and (Get-Checks $st)[0].State -eq 'warn')
+Check 'reader: apostrophe kept in detail' ((Get-Checks $st)[0].Text -match "aren't")
+Check 'reader: history numbered, newest first' ((Get-Numbered $st 'history' 'h')[0] -match '^13 Dec')
+Check 'reader: technician item parsed' ((Get-Numbered $st 'technician' 'item').Count -eq 1)
+Check 'reader: message id and text' ((Get-Val $st 'message' 'id') -eq 'ab12cd34ef56' -and (Get-Val $st 'message' 'text') -match 'closed on Monday')
+Check 'reader: empty nudge id means no banner' ((Get-Val $st 'nudge' 'id') -eq '')
+Check 'reader: tips and before-you-ring read' ((Get-Numbered $st 'tips' 'tip').Count -eq 1 -and (Get-Numbered $st 'beforering' 'line').Count -eq 1)
+Check 'reader: missing file gives empty status' (((Read-Status) -is [System.Collections.IDictionary]) -and ((Get-Overall ([ordered]@{})) -eq 'unknown'))
+Check 'headline: warn wording' ((Get-Headline $st 'warn') -eq 'Something needs a look')
+Check 'headline: alert wording' ((Get-Headline $st 'alert') -eq 'Action needed on this PC')
+Check 'levels: alert is Action needed, warn is Needs a look' ((Get-Style 'alert').Word -eq 'Action needed' -and (Get-Style 'warn').Word -eq 'Needs a look')
+Check 'levels: warn fill is amber #B45309' ((Get-Style 'warn').Fill -eq '#B45309')
+Check 'levels: alert fill is red #B42318' ((Get-Style 'alert').Fill -eq '#B42318')
 
-# ---- Tray: status.ini parsing and headline ----
-$ini = @"
-[Summary]
-Member=Backed Test Customer
-Tier=Backed Complete membership
-LastChecked=13 Dec 2026, 15:46
-[Rows]
-Order=scam,backup,updates
-[Row.scam]
-Title=Scam check
-Level=ok
-Text=No remote-control tools found
-[Row.backup]
-Title=Backups
-Level=warning
-Text=OneDrive is signed in, but your folders are not being backed up yet.
-[Row.updates]
-Title=Security updates
-Level=ok
-Text=Up to date (last installed 19 days ago)
-[Tips]
-Tip1=Hang up on remote-access calls.
-"@
-[IO.File]::WriteAllText($StatusFile, $ini, $Utf8NoBom)
-$parsed = Read-Ini $StatusFile
-Check 'ini: reads summary member' ((Get-Val $parsed 'Summary' 'Member') -eq 'Backed Test Customer')
-Check 'ini: reads tip' ((Get-Val $parsed 'Tips' 'Tip1') -eq 'Hang up on remote-access calls.')
-$rows = Get-Rows $parsed
-Check 'rows: three rows in declared order' (($rows | ForEach-Object Key) -join ',' -eq 'scam,backup,updates')
-Check 'headline: computed as needs a look when one warning' ((Get-Headline $parsed $rows) -eq 'Something needs a look')
-Check 'headline: empty file says not set up' ((Get-Headline ([ordered]@{}) @()) -like 'Backed is not set up*')
-Check 'icon: worst level is warning' ((Get-Worst $rows) -eq 2)
-Check 'levels: words match the four-level scheme' ((Get-LevelStyle 'critical').Word -eq 'Action needed' -and (Get-LevelStyle 'info').Word -eq 'For information')
+# --- request file, written by the tray and read by script 08's rules
+$id = Send-Request -Kind 'help' -Urgency 'stopping' -Text ("Printer won't print " + [char]0x00E9 + "`tplease`r`nhelp")
+$files = @(Get-ChildItem $RequestDir -Filter 'help-*.txt')
+Check 'request: one help-*.txt written, no tmp left' ($files.Count -eq 1 -and -not (Get-ChildItem $RequestDir -Filter '*.tmp'))
+$body = [IO.File]::ReadAllText($files[0].FullName, [Text.Encoding]::UTF8)
+Check 'request: Urgent yes header for stopping work' ($body -match '(?m)^Urgent: yes')
+Check 'request: --- separator present' ($body -match '(?m)^---\s*$')
+$own = ($body -split "(?m)^---\s*$", 2)[-1].Trim()
+Check 'request: non-ASCII and tabs replaced, newlines kept' ($own -notmatch '[^\x20-\x7E\r\n]' -and $own -match "Printer won't print")
+$scamId = Send-Request -Kind 'scam' -Urgency 'today' -Text 'Someone rang about a refund'
+$scam = @(Get-ChildItem $RequestDir -Filter 'scam-*.txt')
+Check 'request: scam- prefix for scam reports' ($scam.Count -eq 1)
+Check 'request: non-urgent says Urgent: no' ([IO.File]::ReadAllText($scam[0].FullName) -match '(?m)^Urgent: no')
+Check 'request: script 08 reads urgent flag the same way' ((([IO.File]::ReadAllText($files[0].FullName)) -match '(?m)^Urgent: yes'))
+Check 'request: script 08 scam test matches file name' ($scam[0].Name -like 'scam-*')
 
-# ---- Tray: PIN check against the shipped placeholder ----
-$pinLine = ([IO.File]::ReadAllText($s08, [Text.Encoding]::UTF8) -split "`n" | Where-Object { $_ -like '$PinConfig = *' } | Select-Object -First 1)
-$pinLine = $pinLine.Substring($pinLine.IndexOf("'") + 1).TrimEnd("'", "`r")
-[IO.File]::WriteAllText($PinFile, $pinLine, $Utf8NoBom)
-Check 'pin: 0000 accepted by tray' (Test-Pin '0000')
+# --- technician PIN: the placeholder hash in script 08 must verify 0000 and refuse others
+$pinLine = ($s08Text -split "`r?`n" | Where-Object { $_ -match "^\`$PinConfig = '" } | Select-Object -First 1)
+Check 'pin: PinConfig line found in script 08' ([bool]$pinLine)
+$pinJson = $pinLine.Substring($pinLine.IndexOf("'") + 1).TrimEnd("'")
+[IO.File]::WriteAllText($PinFile, $pinJson, $Utf8NoBom)
+Check 'pin: 0000 accepted' (Test-Pin '0000')
 Check 'pin: 1234 refused' (-not (Test-Pin '1234'))
-Check 'pin: placeholder flag seen' (Test-PinPlaceholder)
+Check 'pin: placeholder flag set' (Test-PinPlaceholder)
+Check 'pin: pin.json holds no plain PIN field' ($pinJson -notmatch '"pin"\s*:' -and ($pinJson | ConvertFrom-Json).PSObject.Properties.Name -notcontains 'pin')
 
-# ---- Tray: help request file ----
-$id = Send-Request -Kind 'help' -Subject "Printer`tnot working" -Message ('It is stopping me working ' + [char]0x00E9) -Urgency 'stopping'
-$reqFile = Join-Path $RequestDir "$id.json"
-Check 'request: file written, no tmp left' ((Test-Path $reqFile) -and -not (Test-Path "$reqFile.tmp"))
-$req = [IO.File]::ReadAllText($reqFile, [Text.Encoding]::UTF8) | ConvertFrom-Json
-Check 'request: fields present' ($req.kind -eq 'help' -and $req.urgency -eq 'stopping' -and $req.id -eq $id)
-Check 'request: non-ASCII and tabs stripped from message' ($req.message -notmatch '[^\x20-\x7E\n]' -and $req.subject -notmatch "`t")
+# --- source-level checks on the tray
+Check 'font: Segoe UI set on the window' ($trayText -match 'FontFamily="Segoe UI"')
+Check 'font: DM Sans not referenced' ($trayText -notmatch 'DM Sans')
+Check 'colour: PIN placeholder warning uses amber #B45309' ($trayText -match "Set-Msg 'TxtTechMsg' 'The PIN is still the placeholder 0000[^']*' '#B45309'")
+Check 'colour: amber is not the green used for OK messages on that line' ($trayText -notmatch "'The PIN is still the placeholder[^\n]*#1E5E2E")
+Check 'start: one WPF Application created' (([regex]::Matches($trayText, 'New-Object Windows\.Application')).Count -eq 1)
+Check 'start: -Help switch declared' ($trayText -match 'param\(\[switch\]\$Preview, \[switch\]\$Help\)')
+Check 'start: a second -Help launch gets its own window, other launches exit' ($trayText -match 'if \(-not \$Help\) \{ exit \}')
+Check 'no $TraySourceDir placeholder in tray or script 08' (($trayText + $s08Text) -notmatch 'TraySourceDir')
+Check 'no Syncro API key used in tray or script 08' (($trayText + $s08Text) -notmatch '(?i)api[_ ]?key|X-Api-Key|\$ApiKey')
 
-# ---- Script 08: rows from the screenshot values ----
-$asset = [pscustomobject]@{ properties = [pscustomobject]@{
-    'Remote tools found' = 'None'
-    'Backup status' = 'OneDrive is signed in, but your folders are not being backed up yet.'
-    'Last update installed' = 'Up to date (last installed 19 days ago)'
-    'Win11 ready' = 'Windows 11, still supported'
-    'Drive health' = 'Healthy'
-    'BitLocker status' = 'Not encrypted (normal for many home PCs)'
-    'Battery health' = '97%'
-    'Health snapshot' = 'Something needs a look'
-    'Backed message' = ''
-} }
-$customer = [pscustomobject]@{ fullname = 'Backed Test Customer'; properties = [pscustomobject]@{
-    'Backed' = 'Complete'; 'Backed since' = '01 Nov 2026'; 'Backed renewal' = '01 Nov 2027'; 'Devices covered' = '4' } }
-$restart = [pscustomobject]@{ daysSinceRestart = 1 }
-$text = Build-StatusIni -Asset $asset -Customer $customer -Restart $restart -CoveredCount 3
-$outFile = Join-Path $tmp 'out.ini'
-[IO.File]::WriteAllText($outFile, $text, $Utf8NoBom)
-$o = Read-Ini $outFile
-Check 'build: headline from health snapshot' ((Get-Val $o 'Summary' 'Headline') -eq 'Something needs a look')
-Check 'build: member name' ((Get-Val $o 'Summary' 'Member') -eq 'Backed Test Customer')
-Check 'build: scam row ok' ((Get-Val $o 'Row.scam' 'Level') -eq 'ok')
-Check 'build: backup row warns with plain words' ((Get-Val $o 'Row.backup' 'Level') -eq 'warning' -and (Get-Val $o 'Row.backup' 'Text') -match 'not backed up')
-Check 'build: updates 19 days ok' ((Get-Val $o 'Row.updates' 'Text') -eq 'Up to date (last installed 19 days ago)')
-Check 'build: battery 97% ok' ((Get-Val $o 'Row.battery' 'Level') -eq 'ok' -and (Get-Val $o 'Row.battery' 'Text') -eq '97% of original capacity')
-Check 'build: restart 1 day ok' ((Get-Val $o 'Row.restart' 'Text') -eq 'Last proper restart 1 day ago')
-Check 'build: allowance 4, covered 3' ((Get-Val $o 'Membership' 'Allowance') -eq '4' -and (Get-Val $o 'Membership' 'Covered') -eq '3')
-Check 'build: before-ring line 2 filled in' ((Get-Val $o 'BeforeRing' 'Line2') -eq 'Your membership: Complete. It covers 4 PCs.')
-Check 'build: tips written' ((Get-Val $o 'Tips' 'Tip1') -ne '')
-Check 'build: tray order matches written rows' ((Get-Val $o 'Rows' 'Order') -eq 'scam,backup,updates,windows,drive,encryption,battery,restart')
-Check 'build: round trip gives eight rows' ((Get-Rows $o).Count -eq 8)
-Check 'build: asset link on Syncro host only' ((Get-Val $o 'Device' 'AssetUrl').StartsWith('https://technicalmerritt.syncromsp.com/'))
+# every x:Name used in code exists in the XAML
+$xamlNames = [regex]::Matches($trayText, 'x:Name="([A-Za-z0-9]+)"') | ForEach-Object { $_.Groups[1].Value }
+$codeNames = [regex]::Matches($trayText, "\(G '([A-Za-z0-9]+)'\)") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+$missing = @($codeNames | Where-Object { $_ -notin $xamlNames })
+Check 'xaml: every (G name) exists in the window' ($missing.Count -eq 0) ("missing: " + ($missing -join ', '))
 
-# ---- Script 08: edge rules ----
-Check 'battery: 40% left is worn/replace, not ok' ((Get-BatteryRow '60%').Level -eq 'warning')
-Check 'battery: unreadable is info' ((Get-BatteryRow 'n/a').Level -eq 'info')
-Check 'updates: 90 days is critical' ((Get-UpdatesRow '90 days ago').Level -eq 'critical')
-Check 'restart: 20 days is critical' ((Get-RestartRow ([pscustomobject]@{daysSinceRestart=20})).Level -eq 'critical')
-Check 'backup: last backup yesterday is ok' ((Get-BackupRow ('Last backup ' + (Get-Date).AddDays(-1).ToString('d MMM yyyy', [Globalization.CultureInfo]::InvariantCulture) + ', 03:10. 42 GB stored of 250 GB.')).Level -eq 'ok')
-Check 'backup: last backup 9 days ago warns' ((Get-BackupRow ('Last backup ' + (Get-Date).AddDays(-9).ToString('d MMM yyyy', [Globalization.CultureInfo]::InvariantCulture) + ', 03:10.')).Level -eq 'warning')
-Check 'scam: remote tool present is critical' ((Get-ScamRow 'AnyDesk found').Level -eq 'critical')
+# both files ASCII-only (Windows PowerShell 5.1 reads UTF-8 without BOM as ANSI)
+Check 'ascii: BackedTray.ps1 is ASCII only' (-not ([regex]::IsMatch($trayText, '[^\x00-\x7F]')))
+Check 'ascii: script 08 is ASCII only' (-not ([regex]::IsMatch($s08Text, '[^\x00-\x7F]')))
 
-# ---- Script 08: requests to tickets (mapping only, no Syncro calls) ----
-Check 'subject: stopping work prefix' ((Get-Subject ([pscustomobject]@{kind='help';urgency='stopping';subject='Printer'})) -eq '[Stopping work] Printer')
-Check 'subject: scam prefix' ((Get-Subject ([pscustomobject]@{kind='scam';urgency='today';subject='Call from bank'})) -eq '[Scam check] Call from bank')
-Check 'priority: stopping is High' ((Get-Priority ([pscustomobject]@{kind='help';urgency='stopping'})) -eq 'High')
-Check 'priority: can wait is Low' ((Get-Priority ([pscustomobject]@{kind='help';urgency='later'})) -eq 'Low')
-Check 'stage: resolved shows Finished' ((Get-Stage 'Resolved - Ask for Review') -eq 'Finished')
-Check 'stage: in progress shows John working' ((Get-Stage 'In Progress') -eq 'John is working on it')
+# ============================================================================================
+# Part B: script 08 run end to end, with stubs
+# ============================================================================================
+$stubs = @'
+# ---- stubs: no Syncro, no Windows-only cmdlets. Every call is logged to $env:BT_LOG.
+function Log([string]$s) { Add-Content -LiteralPath $env:BT_LOG -Value $s -Encoding UTF8 }
+function Import-Module { param($Name, $WarningAction) Log 'IMPORT|module' }
+function Get-CimInstance {
+    param([string]$ClassName, [string]$Namespace, [string]$Filter, $ErrorAction)
+    switch ($ClassName) {
+        'Win32_OperatingSystem' { return [pscustomobject]@{ LastBootUpTime = [datetime]$env:BT_BOOT } }
+        'AntiVirusProduct' { return @(
+            [pscustomobject]@{ displayName = 'Microsoft Defender'; productState = 266240 }   # 0x41000, active bit set
+            [pscustomobject]@{ displayName = 'Old AV';              productState = 262144 }   # 0x40000, not active
+        ) }
+        default { return @() }
+    }
+}
+function Get-PhysicalDisk { param($ErrorAction) [pscustomobject]@{ FriendlyName = 'NVMe Test SSD'; HealthStatus = 'Healthy' } }
+function Get-StorageReliabilityCounter {
+    param($ErrorAction)
+    process { [pscustomobject]@{ Wear = 85; Temperature = 41 } }
+}
+function Get-WinEvent {
+    param($FilterHashtable, $ErrorAction)
+    if ($FilterHashtable.Id -eq 1001) { return @([pscustomobject]@{ Message = 'The computer has rebooted from a bugcheck. The bugcheck was: 0x0000003b (0x1, 0x2, 0x3, 0x4).'; TimeCreated = (Get-Date).AddDays(-3) }) }
+    if ($FilterHashtable.Id -eq 41)   { return @([pscustomobject]@{ Message = 'Kernel-Power'; TimeCreated = (Get-Date).AddDays(-3) }) }
+    return @()
+}
+function Get-NetRoute { param($DestinationPrefix, $ErrorAction) [pscustomobject]@{ NextHop = '192.168.1.1'; RouteMetric = 25 } }
+function Test-Connection { param($ComputerName, $Count, [switch]$Quiet, $ErrorAction) $true }
+function Resolve-DnsName { param($Name, $Type, [switch]$DnsOnly, $ErrorAction) [pscustomobject]@{ Name = $Name } }
+function Log-Activity { param($Message, $EventName) Log "ACTIVITY|$Message" }
+function Rmm-Alert { param($Category, $Body) Log ("ALERT|$Category|" + ($Body -split "`n")[0]) }
+function Upload-File { param($FilePath) Log "UPLOAD|$([IO.Path]::GetFileName($FilePath))" }
+function Set-Asset-Field { param($Name, $Value) Log "ASSET|$Name|$Value" }
+function Create-Syncro-Ticket {
+    param($Subject, $IssueType, $Status)
+    Log "TICKET|$Subject|$IssueType|$Status"
+    if ($Subject -match 'FAILTEST') { throw 'simulated Syncro failure' }
+    return [pscustomobject]@{ ticket = [pscustomobject]@{ id = 555; number = 4321 } }
+}
+function Create-Syncro-Ticket-Comment {
+    param($TicketIdOrNumber, $Subject, $Body, $Hidden, $DoNotEmail)
+    Log "COMMENT|$TicketIdOrNumber|$Subject|$Hidden|$DoNotEmail"
+}
+function icacls.exe { if ($args -contains '/remove:g') { Log ('ICACLS|' + ($args -join ' ')) } }
 
-# ---- Battery bands from script 02 snippet (same bands as TM Toolset) ----
-$bandText = [IO.File]::ReadAllText((Join-Path $here 'syncro\snippets\battery-band.ps1'), [Text.Encoding]::UTF8)
-Invoke-Expression $bandText
-Check 'band: 3% wear reads 97%' ((Get-BatteryFieldText 3) -eq '97%')
-Check 'band: 20% wear is Good' ((Get-BatteryBand 20).Customer -eq 'Good')
-Check 'band: 30% wear is Worn' ((Get-BatteryBand 30).Customer -eq 'Worn')
-Check 'band: 45% wear is Replace soon' ((Get-BatteryBand 45).Customer -eq 'Replace soon')
-Check 'band: unreadable is Unknown' ((Get-BatteryFieldText $null) -eq 'Unknown')
+# ---- the 15 platform variables, from the environment for this test run
+$RemoteTools = $env:BT_REMOTE;  $Backup = $env:BT_BACKUP;   $LastUpdate = $env:BT_UPDATE
+$Win11 = $env:BT_WIN11;         $DriveHealth = $env:BT_DRIVE; $BitLocker = $env:BT_BITLOCKER
+$Battery = $env:BT_BATTERY;     $Snapshot = ''; $Message = $env:BT_MESSAGE
+$Tier = $env:BT_TIER;           $Since = '01 Nov 2026'; $Renewal = '01 Nov 2027'
+$Devices = '4';                 $MemberName = 'Backed Test Customer'
+$PortalLink = 'https://technicalmerritt.syncromsp.com/portal/x'
+'@
 
-Remove-Item -Recurse -Force $tmp
+function Invoke-Script08 {
+    param([string]$Name, [hashtable]$Vars, [scriptblock]$Setup)
+    $dir = Join-Path $tmp $Name
+    $data = Join-Path $dir 'Backed'
+    New-Item -ItemType Directory -Path $data -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $data 'requests') -Force | Out-Null
+    & $Setup $data
+    $env:BT_DATA = $data
+    $env:BT_LOG = Join-Path $dir 'calls.log'
+    $env:ProgramFiles = Join-Path $dir 'pf'
+    $env:SystemRoot = Join-Path $dir 'win'
+    foreach ($k in $Vars.Keys) { Set-Item -Path ("env:BT_" + $k) -Value ([string]$Vars[$k]) }
+    $text = $s08Text.Replace("'C:\ProgramData\TechnicalMerritt\Backed'", '$env:BT_DATA')
+    $wrapper = Join-Path $dir 'run08.ps1'
+    [IO.File]::WriteAllText($wrapper, ($stubs + "`r`n" + $text), $Utf8NoBom)
+    $out = & $exe -NoProfile -ExecutionPolicy Bypass -File $wrapper 2>&1
+    return [pscustomobject]@{ Dir = $dir; Data = $data; Log = $env:BT_LOG; Output = ($out -join "`n") }
+}
+
+$defaultVars = @{
+    REMOTE = 'None'; UPDATE = 'Up to date (last installed 19 days ago)'; WIN11 = 'Already on Windows 11'
+    DRIVE = 'Healthy'; BITLOCKER = 'Not encrypted (normal for many home PCs)'; BATTERY = '97%'
+    MESSAGE = 'We are closed on Monday 21 December.'; TIER = 'Backed Complete'
+}
+
+# Main scenario: the screenshot values, plus a mix of requests
+$env:BT_BOOT = (Get-Date).AddDays(-20).ToString('o')
+$main = Invoke-Script08 -Name 'main' -Vars ($defaultVars + @{ BACKUP = "OneDrive is signed in, but your folders aren't being backed up yet." }) -Setup {
+    param($data)
+    $req = Join-Path $data 'requests'
+    $f1 = Join-Path $req 'help-20261213-100000-aaaaaa.txt'
+    [IO.File]::WriteAllText($f1, "Urgent: yes`r`nUrgency: It's stopping me working`r`nSent: 13 Dec 2026 10:00`r`n---`r`nPrinter will not print. I need it today.`r`n", $Utf8NoBom)
+    [IO.File]::WriteAllText([IO.Path]::ChangeExtension($f1, '.png'), 'PNGDATA', $Utf8NoBom)
+    (Get-Item $f1).LastWriteTime = (Get-Date).AddDays(-1).Date.AddHours(9)
+    $f2 = Join-Path $req 'scam-20261213-100100-bbbbbb.txt'
+    [IO.File]::WriteAllText($f2, "Urgent: no`r`nUrgency: Today please`r`nSent: 13 Dec 2026 10:01`r`n---`r`nSomeone rang saying they are from Microsoft.`r`n", $Utf8NoBom)
+    (Get-Item $f2).LastWriteTime = (Get-Date).AddDays(-1).Date.AddHours(9).AddMinutes(1)
+    $f3 = Join-Path $req 'help-20261213-100200-cccccc.txt'
+    [IO.File]::WriteAllText($f3, "Urgent: no`r`nUrgency: Not stated`r`nSent: 13 Dec 2026 10:02`r`n---`r`nFAILTEST please check the backup`r`n", $Utf8NoBom)
+    (Get-Item $f3).LastWriteTime = (Get-Date).AddDays(-1).Date.AddHours(9).AddMinutes(2)
+    [IO.File]::WriteAllText((Join-Path $req 'notes.doc'), 'not a request', $Utf8NoBom)
+    $health = Join-Path $data 'health'
+    New-Item -ItemType Directory -Path $health -Force | Out-Null
+    $nudgeAt = (Get-Date).AddDays(-2).ToString('o')
+    [IO.File]::WriteAllText((Join-Path $health 'restart.json'),
+        ('{{"days":20,"nudgeId":"n1","nudgeTitle":"Restart reminder","nudgeText":"Please restart your PC this week.","nudgeAt":"{0}"}}' -f $nudgeAt), $Utf8NoBom)
+    [IO.File]::WriteAllText((Join-Path $health 'weekly.json'),
+        '{"drive":{"wearPct":62,"hot":false},"internet":{"state":"ok"},"wifi":{"state":"none"},"broadband":{"downMbps":8,"upMbps":1}}', $Utf8NoBom)
+}
+
+Check 'run08: main scenario finished without an error' ($main.Output -match 'Tray status: warn') $main.Output
+$mStatus = Join-Path $main.Data 'status.ini'
+$bom = [IO.File]::ReadAllBytes($mStatus)[0..1] -join ','
+Check 'run08: status.ini written as UTF-16 with BOM' ($bom -eq '255,254')
+# read the file the script wrote, not the test's own fixture
+$StatusFile = $mStatus
+$r = Read-Status
+Check 'run08: overall is warn' ((Get-Overall $r) -eq 'warn') ("overall=" + (Get-Val $r 'status' 'overall'))
+Check 'run08: no alert on this PC' (@(Get-Checks $r | Where-Object State -eq 'alert').Count -eq 0)
+$chk = @{}; foreach ($c in (Get-Checks $r)) { $chk[$c.Title] = $c }
+Check 'run08: scam check ok' ($chk['Scam check'].State -eq 'ok')
+Check 'run08: backups warn on the screenshot wording' ($chk['Backups'].State -eq 'warn')
+Check 'run08: security updates ok at 19 days' ($chk['Security updates'].State -eq 'ok')
+Check 'run08: windows 11 ok' ($chk['Windows'].State -eq 'ok')
+Check 'run08: hard drive ok when healthy' ($chk['Hard drive'].State -eq 'ok')
+Check 'run08: encryption ok when not encrypted' ($chk['Encryption'].State -eq 'ok')
+Check 'run08: battery 97% ok' ($chk['Battery'].State -eq 'ok' -and $chk['Battery'].Text -eq '97% of original capacity')
+Check 'run08: restart warns at 20 days (live boot time)' ($chk['Restart'].State -eq 'warn')
+Check 'run08: drive life warns at 62%' ($chk['Drive life'].State -eq 'warn')
+Check 'run08: broadband warns when slow' ($chk['Broadband'].State -eq 'warn' -and $chk['Broadband'].Text -match '8 Mbps')
+Check 'run08: internet settings ok' ($chk['Internet settings'].State -eq 'ok')
+Check 'run08: plan block carries member, tier and shop phone' ((Get-Val $r 'plan' 'member') -eq 'Backed Test Customer' -and (Get-Val $r 'plan' 'tier') -eq 'Backed Complete' -and (Get-Val $r 'plan' 'phone') -eq '01923 549008')
+Check 'run08: portal link carried through' ((Get-Val $r 'plan' 'portal') -eq 'https://technicalmerritt.syncromsp.com/portal/x')
+Check 'run08: message id and text' ((Get-Val $r 'message' 'id') -match '^[0-9A-F]{12}$' -and (Get-Val $r 'message' 'text') -match 'Monday 21 December')
+Check 'run08: nudge banner shown while the PC has not restarted' ((Get-Val $r 'nudge' 'id') -eq 'n1' -and (Get-Val $r 'nudge' 'text') -match 'restart')
+Check 'run08: tips written' ((Get-Numbered $r 'tips' 'tip').Count -eq 2)
+Check 'run08: before-you-ring fills in tier and devices' ((Get-Val $r 'beforering' 'line2') -eq 'Your membership: Backed Complete. It covers 4 PCs.')
+Check 'run08: technician detail has four rows' ((Get-Numbered $r 'technician' 'item').Count -eq 4)
+$tech = Get-Numbered $r 'technician' 'item'
+Check 'run08: drive row shows wear and temperature' (@($tech | Where-Object { $_ -match '^alert\|Drive: NVMe Test SSD\|Healthy, 85% worn, 41 C$' }).Count -eq 1) ($tech -join ' / ')
+Check 'run08: crashes row decodes the stop code' (@($tech | Where-Object { $_ -match 'Crashes\|1 blue screen.*0x0000003B SYSTEM_SERVICE_EXCEPTION.*1 unexpected restart' }).Count -eq 1) ($tech -join ' / ')
+Check 'run08: network row ok when router and names answer' (@($tech | Where-Object { $_ -match '^ok\|Network\|' }).Count -eq 1)
+Check 'run08: antivirus row ok when one product is active' (@($tech | Where-Object { $_ -match '^ok\|Antivirus\|Microsoft Defender \(active\), Old AV \(inactive\)' }).Count -eq 1) ($tech -join ' / ')
+Check 'run08: history lists the three requests, newest first' ((Get-Numbered $r 'history' 'h').Count -eq 3)
+$hist = Get-Numbered $r 'history' 'h'
+Check 'run08: newest history line is the failed help request, with no ticket' ($hist[0] -match '\|help\|\|FAILTEST please check the backup$')
+Check 'run08: history line for the scam has its ticket number' ($hist[1] -match '\|scam\|4321\|Someone rang')
+$calls = Get-Content -LiteralPath $main.Log -Encoding UTF8
+Check 'run08: urgent request becomes an urgent ticket' (@($calls | Where-Object { $_ -eq 'TICKET|Backed URGENT: Printer will not print. I need it today.|Backed|New' }).Count -eq 1) ($calls -join ' / ')
+Check 'run08: scam report becomes a possible-scam ticket' (@($calls | Where-Object { $_ -eq 'TICKET|Backed: possible scam - ring Backed Test Customer now|Backed|New' }).Count -eq 1)
+Check 'run08: ticket comment is hidden=false, no email' (@($calls | Where-Object { $_ -eq 'COMMENT|555|Initial Issue|false|true' }).Count -eq 2)
+Check 'run08: screenshot uploaded with Upload-File' (@($calls | Where-Object { $_ -eq 'UPLOAD|help-20261213-100000-aaaaaa.png' }).Count -eq 1)
+Check 'run08: failed ticket falls back to an alert' (@($calls | Where-Object { $_ -like 'ALERT|backed_help_request|*FAILTEST*' }).Count -eq 1)
+Check 'run08: request files moved to sent, none left in requests' ((@(Get-ChildItem (Join-Path $main.Data 'requests\sent') -File)).Count -eq 4 -and (@(Get-ChildItem (Join-Path $main.Data 'requests') -Filter '*.txt' -File)).Count -eq 0)
+Check 'run08: a non-request file is left alone' (Test-Path (Join-Path $main.Data 'requests\notes.doc'))
+Check 'run08: sent folder loses Users grant (ICACLS /remove:g)' (@($calls | Where-Object { $_ -like 'ICACLS|*/remove:g*S-1-5-32-545*' }).Count -ge 1)
+Check 'run08: no asset write while WriteTrayStatusToAsset is off' (@($calls | Where-Object { $_ -like 'ASSET|*' }).Count -eq 0)
+
+# Second scenario: a healthy PC, a real "last backup" line, no restart file and no requests
+$env:BT_BOOT = (Get-Date).AddHours(-5).ToString('o')
+$healthyVars = @{} + $defaultVars
+$healthyVars['BACKUP'] = 'Last backup 12 Dec 2026, 03:10. 42 GB stored of 250 GB.'
+$healthyVars['MESSAGE'] = ''
+$healthyVars['BATTERY'] = '60%'
+$ok = Invoke-Script08 -Name 'healthy' -Vars $healthyVars -Setup {
+    param($data)
+    New-Item -ItemType Directory -Path (Join-Path $data 'requests') -Force | Out-Null
+}
+$StatusFile = Join-Path $ok.Data 'status.ini'
+$h = Read-Status
+Check 'run08 healthy: backups ok with a real backup line' (((Get-Checks $h) | Where-Object Title -eq 'Backups').State -eq 'ok')
+Check 'run08 healthy: battery at exactly 60% is not a warning (rule is below 60)' (((Get-Checks $h) | Where-Object Title -eq 'Battery').State -eq 'ok')
+Check 'run08 healthy: message blank means no message banner' ((Get-Val $h 'message' 'id') -eq '')
+Check 'run08 healthy: no restart row without restart.json' (@(Get-Checks $h | Where-Object Title -eq 'Restart').Count -eq 0)
+Check 'run08 healthy: overall ok when nothing needs a look' ((Get-Overall $h) -eq 'ok') ("overall=" + (Get-Val $h 'status' 'overall'))
+Check 'run08 healthy: no request history yet' ((Get-Numbered $h 'history' 'h').Count -eq 0)
+
+Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 Write-Output ''
 Write-Output "Passed: $script:pass   Failed: $script:fail"
 if ($script:fail -gt 0) { exit 1 } else { exit 0 }

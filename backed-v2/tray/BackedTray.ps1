@@ -1,197 +1,164 @@
-# Backed tray (v2). Source of truth for the member tray.
+# Backed tray (v2). Runs as the signed-in member, with no admin rights, hidden, under
+# Windows PowerShell 5.1 with -STA. Delivered to C:\ProgramData\TechnicalMerritt\Backed\
+# as a Syncro required file, and started at sign-in by a scheduled task (script 08).
 #
-# Runs as the signed-in member, with no admin rights, hidden, under Windows
-# PowerShell 5.1 with -STA (script 08 sets the scheduled task up that way).
+# It reads status.ini (written by script 08, UTF-16 with BOM) and writes help requests as
+# UTF-8 .txt files in requests\, which script 08 turns into Syncro tickets. The tray never
+# holds a Syncro key.
 #
-# What it does:
-#   - Reads status.ini (written by Syncro script 08 from the asset fields).
-#   - Shows the pop-out: status rows, "Before you ring", help requests,
-#     "My requests", and the technician panel behind a PIN.
-#   - Writes help requests as small JSON files in requests\. Script 08 (System)
-#     turns them into Syncro tickets. The tray never holds a Syncro token.
+# Font: Segoe UI throughout (ships with Windows 10 and 11). No font file is needed.
+# ASCII ONLY: symbols are written as [char] codes, because Windows PowerShell 5.1 reads a
+# UTF-8 file without a BOM as ANSI.
 #
-# ASCII ONLY. Windows PowerShell 5.1 reads a UTF-8 file without a BOM as
-# ANSI, so symbols and the pound sign are written as [char] codes below.
-#
-# Run for a preview without the tray icon:  BackedTray.ps1 -Preview
+# Switches:  -Preview  show the window without the tray icon (testing)
+#            -Help     open the help form straight away (used by the Start menu shortcut)
 
-param([switch]$Preview)
+param([switch]$Preview, [switch]$Help)
 
-#region Start-up checks
 $ErrorActionPreference = 'Stop'
-
 if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA' -and -not $Preview) {
-    # WPF and the tray icon both need STA. Relaunch ourselves in STA.
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -Sta -WindowStyle Hidden -File $PSCommandPath
+    $extra = if ($Help) { ' -Help' } else { '' }
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -Sta -WindowStyle Hidden -File $PSCommandPath $extra.Trim()
     exit
 }
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
 
-$Root         = 'C:\ProgramData\TechnicalMerritt\Backed'
-$StatusFile   = Join-Path $Root 'status.ini'
-$HistoryFile  = Join-Path $Root 'history.json'
-$PinFile      = Join-Path $Root 'pin.json'
-$RequestDir   = Join-Path $Root 'requests'
-$SyncroHost   = 'https://technicalmerritt.syncromsp.com/'
-$Utf8NoBom    = New-Object System.Text.UTF8Encoding $false
+$DataDir    = 'C:\ProgramData\TechnicalMerritt\Backed'
+$StatusFile = Join-Path $DataDir 'status.ini'
+$PinFile    = Join-Path $DataDir 'pin.json'
+$RequestDir = Join-Path $DataDir 'requests'
+$Utf8NoBom  = New-Object System.Text.UTF8Encoding $false
 
-# Symbols and punctuation as codes, so the file stays ASCII.
 $Sym = @{
-    Tick    = [string][char]0x2713   # check mark
-    Cross   = [string][char]0x2715   # multiplication x
+    Tick    = [string][char]0x2713
+    Cross   = [string][char]0x2715
     Bang    = '!'
     Info    = 'i'
-    Chevron = [string][char]0x203A   # single right angle quote
-    Dash    = [string][char]0x2013   # en dash
-    Pound   = [string][char]0x00A3   # pound sign
+    Chevron = [string][char]0x203A
+    Dash    = [string][char]0x2013
+    Dot     = [string][char]0x2022
 }
 
-$RowOrder = @('scam', 'backup', 'updates', 'windows', 'drive', 'encryption', 'battery', 'restart')
-#endregion
-
-#region Status file
-# Plain INI reader: [Section] headers, Key=Value lines, ; or # comments.
-# Values are single lines. Script 08 writes them that way.
-function Read-Ini {
-    param([string]$Path)
-    $d = [ordered]@{}
-    if (-not (Test-Path -LiteralPath $Path)) { return $d }
-    $section = ''
-    foreach ($line in [IO.File]::ReadAllLines($Path, [Text.Encoding]::UTF8)) {
+# ---- Status file (the live format written by script 08) ----------------------------
+# Sections in [brackets], key=value lines. Checks are item1..itemN = "state|title|detail".
+function Read-Status {
+    $s = [ordered]@{}
+    if (-not (Test-Path -LiteralPath $StatusFile)) { return $s }
+    try { $lines = [IO.File]::ReadAllLines($StatusFile) } catch { return $s }
+    $sec = ''
+    foreach ($line in $lines) {
         $t = $line.Trim()
-        if ($t -eq '' -or $t.StartsWith(';') -or $t.StartsWith('#')) { continue }
+        if ($t -eq '' -or $t.StartsWith(';')) { continue }
         if ($t -match '^\[(.+)\]$') {
-            $section = $matches[1]
-            if (-not $d.Contains($section)) { $d[$section] = [ordered]@{} }
+            $sec = $matches[1]
+            if (-not $s.Contains($sec)) { $s[$sec] = [ordered]@{} }
             continue
         }
-        if ($t -match '^([^=]+)=(.*)$') {
-            if (-not $d.Contains($section)) { $d[$section] = [ordered]@{} }
-            $d[$section][$matches[1].Trim()] = $matches[2].Trim()
-        }
+        $i = $t.IndexOf('=')
+        if ($i -lt 1) { continue }
+        if (-not $s.Contains($sec)) { $s[$sec] = [ordered]@{} }
+        $s[$sec][$t.Substring(0, $i)] = $t.Substring($i + 1)
     }
-    return $d
+    return $s
 }
 
 function Get-Val {
-    param($Ini, [string]$Section, [string]$Key, [string]$Default = '')
-    if ($Ini -and $Ini.Contains($Section) -and $Ini[$Section].Contains($Key)) { return [string]$Ini[$Section][$Key] }
+    param($S, [string]$Section, [string]$Key, [string]$Default = '')
+    if ($S -and $S.Contains($Section) -and $S[$Section].Contains($Key)) { return [string]$S[$Section][$Key] }
     return $Default
 }
 
-# The four levels used everywhere in TM Toolset: critical, warning, info, OK.
-function Get-LevelStyle {
-    param([string]$Level)
-    switch (($Level + '').ToLowerInvariant()) {
-        'critical' { return @{ Symbol = $Sym.Cross; Word = 'Action needed';  Fill = '#B42318'; Rank = 3 } }
-        'warning'  { return @{ Symbol = $Sym.Bang;  Word = 'Needs a look';   Fill = '#B45309'; Rank = 2 } }
-        'info'     { return @{ Symbol = $Sym.Info;  Word = 'For information'; Fill = '#2B6CB0'; Rank = 1 } }
-        default    { return @{ Symbol = $Sym.Tick;  Word = 'OK';              Fill = '#1E7B3A'; Rank = 0 } }
+# All keys in a section that match a pattern, sorted by their number, as values
+function Get-Numbered {
+    param($S, [string]$Section, [string]$Prefix)
+    if (-not $S -or -not $S.Contains($Section)) { return @() }
+    $keys = @($S[$Section].Keys | Where-Object { $_ -match "^$Prefix\d+$" } | Sort-Object { [int]($_ -replace "^$Prefix", '') })
+    return @($keys | ForEach-Object { [string]$S[$Section][$_] })
+}
+
+# Four levels, as in TM Toolset: alert = action needed, warn = needs a look, info, ok.
+function Get-Style {
+    param([string]$State)
+    switch (($State + '').ToLowerInvariant()) {
+        'alert' { return @{ Symbol = $Sym.Cross; Word = 'Action needed';    Fill = '#B42318'; Rank = 3 } }
+        'warn'  { return @{ Symbol = $Sym.Bang;  Word = 'Needs a look';     Fill = '#B45309'; Rank = 2 } }
+        'info'  { return @{ Symbol = $Sym.Info;  Word = 'For information';  Fill = '#2B6CB0'; Rank = 1 } }
+        default { return @{ Symbol = $Sym.Tick;  Word = 'OK';               Fill = '#1E7B3A'; Rank = 0 } }
     }
 }
 
-function Get-Rows {
-    param($Ini)
-    $order = (Get-Val $Ini 'Rows' 'Order' ($RowOrder -join ',')) -split ','
-    $rows = @()
-    foreach ($key in $order) {
-        $k = $key.Trim()
-        if (-not $k) { continue }
-        $sec = "Row.$k"
-        if (-not $Ini -or -not $Ini.Contains($sec)) { continue }
-        $level = Get-Val $Ini $sec 'Level' 'info'
-        $rows += [pscustomobject]@{
-            Key    = $k
-            Title  = Get-Val $Ini $sec 'Title' $k
-            Level  = $level
-            Text   = Get-Val $Ini $sec 'Text' ''
-            Detail = Get-Val $Ini $sec 'Detail' ''
-        }
+# Each check line "state|title|detail" becomes an object
+function Get-Checks {
+    param($S)
+    $items = @()
+    foreach ($v in (Get-Numbered $S 'checks' 'item')) {
+        $p = $v -split '\|', 3
+        if ($p.Count -lt 3) { continue }
+        $items += [pscustomobject]@{ State = $p[0]; Title = $p[1]; Text = $p[2] }
     }
-    return ,$rows
+    return ,$items
 }
 
-function Get-Worst {
-    param($Rows)
-    $worst = 0
-    foreach ($r in $Rows) { $rank = (Get-LevelStyle $r.Level).Rank; if ($rank -gt $worst) { $worst = $rank } }
-    return $worst
+function Get-Overall {
+    param($S)
+    $o = (Get-Val $S 'status' 'overall' 'unknown').ToLowerInvariant()
+    if (-not $S -or $S.Count -eq 0) { return 'unknown' }
+    return $o
 }
 
 function Get-Headline {
-    param($Ini, $Rows)
-    if (-not $Ini -or $Ini.Count -eq 0) {
-        return 'Backed is not set up on this PC yet. Ask John to check it.'
-    }
-    $h = Get-Val $Ini 'Summary' 'Headline' ''
-    if ($h) { return $h }
-    switch (Get-Worst $Rows) {
-        0 { return 'All good' }
-        1 { return 'All good, with a note or two' }
-        2 { return 'Something needs a look' }
-        default { return 'Action needed on this PC' }
+    param($S, [string]$Overall)
+    switch ($Overall) {
+        'alert'   { return 'Action needed on this PC' }
+        'warn'    { return 'Something needs a look' }
+        'ok'      { return 'All good' }
+        default   { return 'Backed is not set up on this PC yet. Ask John to check it.' }
     }
 }
 
-function Get-IconColour {
-    param($Rows)
-    switch (Get-Worst $Rows) {
-        0 { return [Drawing.Color]::FromArgb(30, 123, 58) }
-        1 { return [Drawing.Color]::FromArgb(43, 108, 176) }
-        2 { return [Drawing.Color]::FromArgb(180, 83, 9) }
-        default { return [Drawing.Color]::FromArgb(180, 35, 24) }
+function Get-DotColour {
+    param([string]$Overall)
+    switch ($Overall) {
+        'alert' { return [Drawing.Color]::FromArgb(180, 35, 24) }
+        'warn'  { return [Drawing.Color]::FromArgb(180, 83, 9) }
+        'ok'    { return [Drawing.Color]::FromArgb(30, 123, 58) }
+        default { return [Drawing.Color]::FromArgb(43, 108, 176) }
     }
 }
-#endregion
 
-#region Requests and history
-# A request is one JSON file in requests\. Writes go to a .tmp file and are
-# moved into place, so script 08 never reads half a file.
+# ---- Requests (the live file format: Urgent line, ---, then the member's words) -----
+# scam-*.txt is a scam request. help-*.txt is everything else. Script 08 reads both.
 function Send-Request {
-    param([string]$Kind, [string]$Subject, [string]$Message, [string]$Urgency = '', [string]$Script = '')
+    param([string]$Kind, [string]$Urgency = '', [string]$Text)
     if (-not (Test-Path -LiteralPath $RequestDir)) { New-Item -ItemType Directory -Path $RequestDir -Force | Out-Null }
-    $clean = {
-        param($s, $max)
-        $sb = New-Object System.Text.StringBuilder
-        foreach ($ch in ([string]$s).ToCharArray()) { $c = [int]$ch; if (($c -ge 32 -and $c -le 126) -or $c -eq 10) { [void]$sb.Append($ch) } }
-        $r = $sb.ToString().Trim(); if ($r.Length -gt $max) { $r = $r.Substring(0, $max) }; return $r
+    $clean = New-Object System.Text.StringBuilder
+    foreach ($ch in ([string]$Text).ToCharArray()) {
+        $c = [int]$ch
+        if (($c -ge 32 -and $c -le 126) -or $ch -eq "`n" -or $ch -eq "`r") { [void]$clean.Append($ch) } else { [void]$clean.Append(' ') }
     }
-    $id = [guid]::NewGuid().ToString()
-    $obj = [ordered]@{
-        id      = $id
-        created = (Get-Date).ToString('s')
-        kind    = $Kind
-        urgency = $Urgency
-        subject = (& $clean $Subject 120)
-        message = (& $clean $Message 2000)
-        script  = $Script
+    $body = $clean.ToString().Trim()
+    if ($body.Length -gt 2000) { $body = $body.Substring(0, 2000) }
+    $urgentLine = if ($Urgency -eq 'stopping') { 'yes' } else { 'no' }
+    $label = switch ($Urgency) {
+        'stopping' { "It's stopping me working" }
+        'today'    { 'Today please' }
+        'later'    { 'It can wait' }
+        default    { 'Not stated' }
     }
-    $final = Join-Path $RequestDir "$id.json"
+    $prefix = if ($Kind -eq 'scam') { 'scam' } else { 'help' }
+    $ref = ([guid]::NewGuid().ToString('N')).Substring(0, 6)
+    $name = '{0}-{1}-{2}.txt' -f $prefix, (Get-Date).ToString('yyyyMMdd-HHmmss'), $ref
+    $final = Join-Path $RequestDir $name
     $tmp   = "$final.tmp"
-    [IO.File]::WriteAllText($tmp, ($obj | ConvertTo-Json -Depth 3), $Utf8NoBom)
+    $content = "Urgent: $urgentLine`r`nUrgency: $label`r`nSent: " + (Get-Date).ToString('d MMM yyyy HH:mm') + "`r`n---`r`n$body`r`n"
+    [IO.File]::WriteAllText($tmp, $content, $Utf8NoBom)
     Move-Item -LiteralPath $tmp -Destination $final -Force
-    return $id
+    return $ref.ToUpper()
 }
 
-function Get-History {
-    if (-not (Test-Path -LiteralPath $HistoryFile)) { return @() }
-    try {
-        $items = [IO.File]::ReadAllText($HistoryFile, [Text.Encoding]::UTF8) | ConvertFrom-Json
-        return @($items | Select-Object -First 10)
-    } catch { return @() }
-}
-#endregion
-
-#region PIN (technician mode)
-# pin.json: { "algorithm": "PBKDF2-SHA256", "iterations": N, "salt": "...", "hash": "..." }
-# Only a salted hash is stored. Members can read the file but not change it;
-# script 08 sets the ACL. Set-BackedPin.ps1 writes a new one.
-function Test-PinPlaceholder {
-    if (-not (Test-Path -LiteralPath $PinFile)) { return $false }
-    try { $p = [IO.File]::ReadAllText($PinFile, [Text.Encoding]::UTF8) | ConvertFrom-Json; return ($p.placeholder -eq $true) } catch { return $false }
-}
-
+# ---- Technician PIN -----------------------------------------------------------------
+# pin.json holds a salted PBKDF2 hash only. Script 08 writes it and sets its ACL.
 function Test-Pin {
     param([string]$Pin)
     if (-not (Test-Path -LiteralPath $PinFile)) { return $false }
@@ -205,17 +172,19 @@ function Test-Pin {
     for ($i = 0; $i -lt $want.Length; $i++) { $diff = $diff -bor ($want[$i] -bxor $got[$i]) }
     return ($diff -eq 0)
 }
-#endregion
+function Test-PinPlaceholder {
+    if (-not (Test-Path -LiteralPath $PinFile)) { return $false }
+    try { $p = [IO.File]::ReadAllText($PinFile, [Text.Encoding]::UTF8) | ConvertFrom-Json; return ($p.placeholder -eq $true) } catch { return $false }
+}
 
-#region Window layout
-# Visual sample: backed-v2/mockups/index.html. Colours and sizes match it.
-# Look-and-feel changes need John's approval before they go live.
+# ---- Window layout ------------------------------------------------------------------
+# Segoe UI throughout. Look approved from backed-v2/mockups/panel-1 to panel-8.
 $Xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Backed by Technical Merritt" Width="667" SizeToContent="Height"
         ResizeMode="NoResize" ShowInTaskbar="False" WindowStartupLocation="CenterScreen"
-        FontFamily="DM Sans, Segoe UI" FontSize="13" Background="White" Foreground="#1A202C">
+        FontFamily="Segoe UI" FontSize="13" Background="White" Foreground="#1A202C">
   <DockPanel>
     <Border DockPanel.Dock="Top" Background="#193661" BorderBrush="#F26419" BorderThickness="0,0,0,4" Padding="20,14">
       <StackPanel Orientation="Horizontal">
@@ -256,6 +225,18 @@ $Xaml = @'
         </DockPanel>
         <TextBlock Text="Click any line for more" Foreground="#4A5568" FontSize="12" HorizontalAlignment="Right" Margin="0,4,0,8"/>
         <StackPanel x:Name="RowsHost"/>
+        <Border x:Name="AnnounceBox" Background="#EEF4FB" BorderBrush="#2B6CB0" BorderThickness="1" CornerRadius="4" Padding="12,10" Margin="0,14,0,0" Visibility="Collapsed">
+          <StackPanel>
+            <TextBlock x:Name="TxtAnnounceTitle" FontWeight="SemiBold" Foreground="#193661"/>
+            <TextBlock x:Name="TxtAnnounceText" TextWrapping="Wrap" Margin="0,4,0,0"/>
+          </StackPanel>
+        </Border>
+        <Border x:Name="NudgeBox" Background="#FFF7ED" BorderBrush="#B45309" BorderThickness="1" CornerRadius="4" Padding="12,10" Margin="0,14,0,0" Visibility="Collapsed">
+          <StackPanel>
+            <TextBlock Text="Restart reminder" FontWeight="SemiBold" Foreground="#7C2D12"/>
+            <TextBlock x:Name="TxtNudgeText" TextWrapping="Wrap" Foreground="#7C2D12" Margin="0,4,0,0"/>
+          </StackPanel>
+        </Border>
         <Border x:Name="TipsBox" Background="#EEF4FB" BorderBrush="#2B6CB0" BorderThickness="1" CornerRadius="4" Padding="12,10" Margin="0,14,0,0" Visibility="Collapsed">
           <StackPanel>
             <TextBlock Text="Tips from John" FontWeight="SemiBold" Foreground="#193661"/>
@@ -275,6 +256,7 @@ $Xaml = @'
       <StackPanel x:Name="PanelBefore" Margin="20,14" Visibility="Collapsed">
         <TextBlock Text="Before you ring" FontSize="18" FontWeight="SemiBold" Foreground="#193661"/>
         <StackPanel x:Name="BeforeLines" Margin="0,8,0,0"/>
+        <TextBlock x:Name="TxtContact" TextWrapping="Wrap" Foreground="#193661" Margin="0,4,0,0"/>
         <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
           <Button x:Name="BtnScam" Content="Is this a scam?" Padding="16,7" Background="White" BorderBrush="#B42318" Foreground="#7A1A12" FontWeight="SemiBold"/>
           <Button x:Name="BtnAskHelp" Content="Get help from John" Padding="16,7" Margin="10,0,0,0" Background="White" BorderBrush="#2B6CB0" Foreground="#193661" FontWeight="SemiBold"/>
@@ -328,7 +310,7 @@ $Xaml = @'
           <ComboBox x:Name="CmbScript" SelectedIndex="0" Padding="6,4"/>
         </DockPanel>
         <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
-          <Button x:Name="BtnOpenSyncro" Content="Open this PC in Syncro" Padding="12,6" Background="White" BorderBrush="#CBD5E0"/>
+          <Button x:Name="BtnPortal" Content="Open the member portal" Padding="12,6" Background="White" BorderBrush="#CBD5E0"/>
           <Button x:Name="BtnToolset" Content="Launch TM Toolset" Padding="12,6" Margin="10,0,0,0" Background="White" BorderBrush="#CBD5E0"/>
         </StackPanel>
         <TextBlock x:Name="TxtTechMsg" Text="" Foreground="#1E5E2E" Margin="0,10,0,0" TextWrapping="Wrap"/>
@@ -339,18 +321,20 @@ $Xaml = @'
 '@
 
 $Win = [Windows.Markup.XamlReader]::Parse($Xaml)
+$app = New-Object Windows.Application     # created early: the -Help path needs it before the tray starts
 function G { param([string]$Name) return $Win.FindName($Name) }
-
 $Brush = { param([string]$hex) return (New-Object Windows.Media.SolidColorBrush ([Windows.Media.ColorConverter]::ConvertFromString($hex))) }
-#endregion
 
-#region Panels and footer
-$script:Panel = 'home'
-$script:Ini   = [ordered]@{}
-$script:Rows  = @()
-$script:Failures = 0
-$script:LockedUntil = [datetime]::MinValue
+# ---- State -----------------------------------------------------------------------------
+$script:Panel        = 'home'
+$script:S            = [ordered]@{}
+$script:Overall      = 'unknown'
+$script:Failures     = 0
+$script:LockedUntil  = [datetime]::MinValue
 $script:LastTechAction = Get-Date
+$script:Prefill      = ''
+$script:HelpKind     = 'help'
+$script:HelpOnly     = $false     # true when a -Help launch found the tray already running
 
 function Show-Panel {
     param([string]$Name)
@@ -362,7 +346,6 @@ function Show-Panel {
     (G 'FooterHome').Visibility     = if ($isHome) { 'Visible' } else { 'Collapsed' }
     (G 'FooterHomeLeft').Visibility = if ($isHome) { 'Visible' } else { 'Collapsed' }
     (G 'BtnBack').Visibility        = if ($isHome) { 'Collapsed' } else { 'Visible' }
-    if (-not $isHome) { (G 'TxtNote').Text = '' }
 }
 
 function Reset-Gates {
@@ -372,9 +355,16 @@ function Reset-Gates {
     (G 'TxtPinMsg').Text = ''
 }
 
+function Set-Msg {
+    param([string]$Name, [string]$Text, [string]$Colour = '#1E5E2E')
+    $tb = G $Name
+    $tb.Text = $Text
+    $tb.Foreground = & $Brush $Colour
+}
+
 function New-Row {
-    param($Row)
-    $style = Get-LevelStyle $Row.Level
+    param($Item)
+    $style = Get-Style $Item.State
     $border = New-Object Windows.Controls.Border
     $border.BorderBrush = & $Brush '#E2E8F0'
     $border.BorderThickness = '0,0,0,1'
@@ -400,28 +390,38 @@ function New-Row {
 
     $mid = New-Object Windows.Controls.StackPanel
     $t = New-Object Windows.Controls.TextBlock
-    $t.Text = $Row.Title; $t.FontWeight = 'Bold'; $t.FontSize = 14; $t.Foreground = & $Brush '#193661'
+    $t.Text = $Item.Title; $t.FontWeight = 'Bold'; $t.FontSize = 14; $t.Foreground = & $Brush '#193661'
     $x = New-Object Windows.Controls.TextBlock
-    $x.Text = $Row.Text; $x.TextWrapping = 'Wrap'; $x.Foreground = & $Brush '#4A5568'
+    $x.Text = $Item.Text; $x.TextWrapping = 'Wrap'; $x.Foreground = & $Brush '#4A5568'
     $detail = New-Object Windows.Controls.StackPanel
     $detail.Visibility = 'Collapsed'; $detail.Margin = '0,6,0,0'
-    if ($Row.Detail) {
-        $d = New-Object Windows.Controls.TextBlock
-        $d.Text = $Row.Detail; $d.TextWrapping = 'Wrap'; $d.Foreground = & $Brush '#2D3748'
-        [void]$detail.Children.Add($d)
-    }
-    if ($Row.Key -eq 'backup' -and $Row.Level -ne 'ok') {
+    $explain = New-Object Windows.Controls.TextBlock
+    $explain.TextWrapping = 'Wrap'; $explain.Foreground = & $Brush '#2D3748'
+    $explain.Text = "$($style.Word): $($Item.Text)"
+    [void]$detail.Children.Add($explain)
+    $btns = New-Object Windows.Controls.StackPanel
+    $btns.Orientation = 'Horizontal'; $btns.Margin = '0,8,0,0'
+    if ($Item.Title -eq 'Backups' -and $Item.State -ne 'ok') {
         # Neutral button, never amber or red: it is an offer, not a warning.
         $add = New-Object Windows.Controls.Button
-        $add.Content = 'Add Backed Up'; $add.Padding = '12,5'; $add.Margin = '0,8,0,0'
-        $add.HorizontalAlignment = 'Left'; $add.Background = [Windows.Media.Brushes]::White
-        $add.BorderBrush = & $Brush '#CBD5E0'
+        $add.Content = 'Add Backed Up'; $add.Padding = '12,5'
+        $add.Background = [Windows.Media.Brushes]::White; $add.BorderBrush = & $Brush '#CBD5E0'
         $add.Add_Click({
-            Send-Request -Kind 'backup-add' -Subject 'Add Backed Up' -Message 'Member asked to add Backed Up to this PC.' | Out-Null
-            (G 'TxtNote').Text = 'Sent. John will see it in Syncro.'
+            Send-Request -Kind 'help' -Text 'Please add Backed Up to this PC.' | Out-Null
+            Set-Msg 'TxtNote' 'Sent. John will see it in Syncro.' '#1E5E2E'
         })
-        [void]$detail.Children.Add($add)
+        [void]$btns.Children.Add($add)
     }
+    if ($Item.State -ne 'ok') {
+        $ask = New-Object Windows.Controls.Button
+        $ask.Content = 'Ask John about this'; $ask.Padding = '12,5'; $ask.Margin = '8,0,0,0'
+        $ask.Background = [Windows.Media.Brushes]::White; $ask.BorderBrush = & $Brush '#2B6CB0'
+        $ask.Add_Click(({
+            Open-Help 'help' ('About "' + $Item.Title + '": ' + $Item.Text)
+        }).GetNewClosure())
+        [void]$btns.Children.Add($ask)
+    }
+    [void]$detail.Children.Add($btns)
     [void]$mid.Children.Add($t)
     [void]$mid.Children.Add($x)
     [void]$mid.Children.Add($detail)
@@ -443,46 +443,58 @@ function New-Row {
     $border.Add_MouseLeftButtonUp({
         param($s, $e)
         $body = $s.Child.Children[1].Children[2]
-        if ($body.Visibility -eq 'Collapsed') { $body.Visibility = 'Visible' } else { $body.Visibility = 'Collapsed' }
+        $body.Visibility = if ($body.Visibility -eq 'Collapsed') { 'Visible' } else { 'Collapsed' }
     }.GetNewClosure())
     return $border
 }
 
 function Update-Home {
-    $headline = Get-Headline $script:Ini $script:Rows
-    (G 'TxtHeadline').Text = $headline
-    $worst = Get-Worst $script:Rows
-    if (-not $script:Ini -or $script:Ini.Count -eq 0) { $worst = 3 }
-    $levelName = @('ok', 'info', 'warning', 'critical')[[Math]::Min($worst, 3)]
-    $hs = Get-LevelStyle $levelName
+    $script:Overall = Get-Overall $script:S
+    (G 'TxtHeadline').Text = Get-Headline $script:S $script:Overall
+    $level = switch ($script:Overall) { 'alert' { 'alert' } 'warn' { 'warn' } 'ok' { 'ok' } default { 'info' } }
+    $hs = Get-Style $level
     (G 'DotHeadline').Background = & $Brush $hs.Fill
     (G 'SymHeadline').Text = $hs.Symbol
 
-    $tier = Get-Val $script:Ini 'Summary' 'Tier' ''
-    $who  = Get-Val $script:Ini 'Summary' 'Member' ''
-    $sub  = @(); if ($tier) { $sub += $tier }; if ($who) { $sub += $who }
+    $tier   = Get-Val $script:S 'plan' 'tier' ''
+    $member = Get-Val $script:S 'plan' 'member' ''
+    $sub = @('Backed' + $(if ($tier) { " $tier" } else { '' }) + ' membership')
+    if ($member) { $sub += $member }
     (G 'TxtSubtitle').Text = ($sub -join (' ' + $Sym.Dash + ' '))
-    $checked = Get-Val $script:Ini 'Summary' 'LastChecked' ''
+
+    $checked = Get-Val $script:S 'status' 'updated' ''
     (G 'TxtChecked').Text = if ($checked) { "Last checked $checked" } else { '' }
 
     $box = G 'RowsHost'
     $box.Children.Clear()
-    foreach ($r in $script:Rows) { [void]$box.Children.Add((New-Row $r)) }
+    foreach ($item in (Get-Checks $script:S)) { [void]$box.Children.Add((New-Row $item)) }
+
+    # Message from John (only when script 08 has one)
+    $msgText = Get-Val $script:S 'message' 'text' ''
+    $msgId   = Get-Val $script:S 'message' 'id' ''
+    (G 'AnnounceBox').Visibility = if ($msgId -and $msgText) { 'Visible' } else { 'Collapsed' }
+    (G 'TxtAnnounceTitle').Text = Get-Val $script:S 'message' 'title' 'A message from John'
+    (G 'TxtAnnounceText').Text = $msgText
+
+    # Restart reminder from script 11
+    $nudgeText = Get-Val $script:S 'nudge' 'text' ''
+    $nudgeId   = Get-Val $script:S 'nudge' 'id' ''
+    (G 'NudgeBox').Visibility = if ($nudgeId -and $nudgeText) { 'Visible' } else { 'Collapsed' }
+    (G 'TxtNudgeText').Text = $nudgeText
 
     $tipsHost = G 'TipsHost'
     $tipsHost.Children.Clear()
-    $tips = @($script:Ini['Tips'].Keys | Where-Object { $_ -match '^Tip\d+$' } | Sort-Object { [int]($_ -replace 'Tip', '') })
-    foreach ($k in $tips) {
+    $tips = Get-Numbered $script:S 'tips' 'tip'
+    foreach ($tip in $tips) {
         $tt = New-Object Windows.Controls.TextBlock
-        $tt.Text = ([string][char]0x2022) + ' ' + $script:Ini['Tips'][$k]; $tt.TextWrapping = 'Wrap'; $tt.Margin = '0,2,0,2'
+        $tt.Text = $Sym.Dot + ' ' + $tip; $tt.TextWrapping = 'Wrap'; $tt.Margin = '0,2,0,2'
         [void]$tipsHost.Children.Add($tt)
     }
     (G 'TipsBox').Visibility = if ($tips.Count -gt 0) { 'Visible' } else { 'Collapsed' }
 
-    $covered = Get-Val $script:Ini 'Membership' 'Covered' ''
-    $allow   = Get-Val $script:Ini 'Membership' 'Allowance' ''
-    if ($covered -match '^\d+$' -and $allow -match '^\d+$') {
-        (G 'TxtAllowance').Text = "$covered of $allow devices covered"
+    $devices = Get-Val $script:S 'plan' 'devices' ''
+    if ($devices -match '^\d+$') {
+        (G 'TxtAllowance').Text = "Your membership covers $devices devices"
         (G 'AllowanceBox').Visibility = 'Visible'
     } else { (G 'AllowanceBox').Visibility = 'Collapsed' }
 }
@@ -490,27 +502,34 @@ function Update-Home {
 function Update-Before {
     $box = G 'BeforeLines'
     $box.Children.Clear()
-    if ($script:Ini.Contains('BeforeRing')) {
-        $keys = @($script:Ini['BeforeRing'].Keys | Where-Object { $_ -match '^Line\d+$' } | Sort-Object { [int]($_ -replace 'Line', '') })
-        foreach ($k in $keys) {
-            $tb = New-Object Windows.Controls.TextBlock
-            $tb.Text = $script:Ini['BeforeRing'][$k]; $tb.TextWrapping = 'Wrap'; $tb.Margin = '0,0,0,8'
-            [void]$box.Children.Add($tb)
-        }
+    foreach ($line in (Get-Numbered $script:S 'beforering' 'line')) {
+        $tb = New-Object Windows.Controls.TextBlock
+        $tb.Text = $line; $tb.TextWrapping = 'Wrap'; $tb.Margin = '0,0,0,8'
+        [void]$box.Children.Add($tb)
     }
+    $phone = Get-Val $script:S 'plan' 'phone' ''
+    $email = Get-Val $script:S 'plan' 'email' ''
+    $parts = @()
+    if ($phone) { $parts += "Phone the shop on $phone" }
+    if ($email) { $parts += "Email $email" }
+    (G 'TxtContact').Text = ($parts -join '. ')
 }
 
 function Update-Requests {
     $box = G 'RequestsHost'
     $box.Children.Clear()
-    $items = Get-History
-    if ($items.Count -eq 0) {
+    $hist = Get-Numbered $script:S 'history' 'h'
+    if ($hist.Count -eq 0) {
         $tb = New-Object Windows.Controls.TextBlock; $tb.Text = 'No requests yet.'; [void]$box.Children.Add($tb); return
     }
-    foreach ($i in $items) {
+    foreach ($h in $hist) {
+        $p = $h -split '\|', 4
+        if ($p.Count -lt 4) { continue }
+        $kind = if ($p[1] -eq 'scam') { 'Is this a scam?' } else { 'Help request' }
+        $ticket = if ($p[2]) { " (ticket $($p[2]))" } else { '' }
         $tb = New-Object Windows.Controls.TextBlock
         $tb.TextWrapping = 'Wrap'; $tb.Margin = '0,0,0,10'
-        $tb.Text = "$($i.created)  $($i.subject)`n$($i.stage)"
+        $tb.Text = "$($p[0])  $kind$ticket`n$($p[3])"
         [void]$box.Children.Add($tb)
     }
 }
@@ -518,37 +537,50 @@ function Update-Requests {
 function Update-Tech {
     $box = G 'TechRows'
     $box.Children.Clear()
-    foreach ($r in $script:Rows) {
-        $style = Get-LevelStyle $r.Level
+    $items = Get-Numbered $script:S 'technician' 'item'
+    if ($items.Count -eq 0) {
         $tb = New-Object Windows.Controls.TextBlock
-        $tb.TextWrapping = 'Wrap'; $tb.Margin = '0,0,0,6'
-        $tb.Text = "$($r.Title) [$($style.Word)]: $($r.Text)" + $(if ($r.Detail) { "`n$($r.Detail)" } else { '' })
-        [void]$box.Children.Add($tb)
+        $tb.Text = 'Technician detail is not available yet. Script 08 adds it at its next run.'
+        $tb.TextWrapping = 'Wrap'; [void]$box.Children.Add($tb); return
+    }
+    foreach ($v in $items) {
+        $p = $v -split '\|', 3
+        if ($p.Count -lt 3) { continue }
+        [void]$box.Children.Add((New-Row ([pscustomobject]@{ State = $p[0]; Title = $p[1]; Text = $p[2] })))
     }
 }
-#endregion
 
-#region Handlers
+function Load-Status {
+    $script:S = Read-Status
+    Update-Home
+    Update-Before
+    Update-Tech
+}
+
 function Show-Home {
-    Show-Panel 'home'
     Reset-Gates
     Load-Status
+    Show-Panel 'home'
     $Win.Show()
     $Win.Activate()
 }
 
-function Load-Status {
-    $script:Ini  = Read-Ini $StatusFile
-    $script:Rows = Get-Rows $script:Ini
-    Update-Home
+# ---- Help and scam forms ------------------------------------------------------------
+function Update-ShopLine {
+    $phone = Get-Val $script:S 'plan' 'phone' ''
+    if ((G 'RadStop').IsChecked -eq $true) {
+        $line = if ($phone) { "If it is stopping you working, ring the shop on $phone now. Do not wait for a reply." } else { 'If it is stopping you working, ring the shop now. Do not wait for a reply.' }
+        (G 'TxtShopLine').Text = $line
+        (G 'ShopBox').Visibility = 'Visible'
+    } else {
+        (G 'ShopBox').Visibility = 'Collapsed'
+    }
 }
 
-# Help and scam forms share one panel. $script:HelpKind is 'help' or 'scam'.
-$script:HelpKind = 'help'
 function Open-Help {
-    param([string]$Kind)
+    param([string]$Kind = 'help', [string]$Prefill = '')
     $script:HelpKind = $Kind
-    (G 'TxtMessage').Text = ''
+    (G 'TxtMessage').Text = $Prefill
     (G 'TxtHelpError').Text = ''
     (G 'RadWait').IsChecked = $false; (G 'RadToday').IsChecked = $false; (G 'RadStop').IsChecked = $false
     if ($Kind -eq 'scam') {
@@ -563,21 +595,10 @@ function Open-Help {
     Show-Panel 'help'
 }
 
-function Update-ShopLine {
-    $phone = Get-Val $script:Ini 'Shop' 'Phone' ''
-    if ((G 'RadStop').IsChecked -eq $true) {
-        $line = if ($phone) { "If it is stopping you working, ring the shop on $phone now. Do not wait for a reply." } else { 'If it is stopping you working, ring the shop now. Do not wait for a reply.' }
-        (G 'TxtShopLine').Text = $line
-        (G 'ShopBox').Visibility = 'Visible'
-    } else {
-        (G 'ShopBox').Visibility = 'Collapsed'
-    }
-}
-
-$urgencyKey = {
-    if ((G 'RadWait').IsChecked -eq $true) { return 'later' }
+function Get-Urgency {
+    if ((G 'RadWait').IsChecked -eq $true)  { return 'later' }
     if ((G 'RadToday').IsChecked -eq $true) { return 'today' }
-    if ((G 'RadStop').IsChecked -eq $true) { return 'stopping' }
+    if ((G 'RadStop').IsChecked -eq $true)  { return 'stopping' }
     return ''
 }
 
@@ -588,33 +609,32 @@ $urgencyKey = {
 
 (G 'BtnSend').Add_Click({
     $msg = (G 'TxtMessage').Text.Trim()
-    $urg = & $urgencyKey
+    $urg = Get-Urgency
     if (-not $msg) { (G 'TxtHelpError').Text = 'Tell us what is going on, in a sentence or two.'; return }
     if (-not $urg) { (G 'TxtHelpError').Text = 'Choose how urgent it is.'; return }
     $kind = if ($script:HelpKind -eq 'scam') { 'scam' } else { 'help' }
-    $short = if ($msg.Length -gt 80) { $msg.Substring(0, 80) } else { $msg }
-    $id = Send-Request -Kind $kind -Subject $short -Message $msg -Urgency $urg
-    (G 'TxtNote').Text = 'Sent. John will see it in Syncro. Your reference is ' + $id.Substring(0, 8).ToUpper() + '.'
+    $ref = Send-Request -Kind $kind -Urgency $urg -Text $msg
+    Set-Msg 'TxtNote' ("Sent. John will see it in Syncro. Your reference is $ref.") '#1E5E2E'
     Show-Panel 'home'
 })
 
-(G 'BtnHelp').Add_Click({ Show-Panel 'before' ; Update-Before })
+(G 'BtnHelp').Add_Click({ Show-Panel 'before'; Update-Before })
 (G 'BtnAskHelp').Add_Click({ Open-Help 'help' })
 (G 'BtnScam').Add_Click({ Open-Help 'scam' })
 (G 'BtnAddDevice').Add_Click({
-    Send-Request -Kind 'device' -Subject 'Add a device' -Message 'Member asked to add a device to their Backed membership.' | Out-Null
-    (G 'TxtNote').Text = 'Sent. John will see it in Syncro.'
+    Send-Request -Kind 'help' -Text 'Please add a device to my Backed membership.' | Out-Null
+    Set-Msg 'TxtNote' 'Sent. John will see it in Syncro.' '#1E5E2E'
 })
 (G 'BtnMyRequests').Add_Click({ Update-Requests; Show-Panel 'requests' })
 (G 'BtnBack').Add_Click({
     if ($script:Panel -eq 'tech' -or $script:Panel -eq 'pin') { Reset-Gates }
     Show-Panel 'home'
 })
-(G 'BtnClose').Add_Click({ $Win.Hide() })
+(G 'BtnClose').Add_Click({ if ($script:HelpOnly) { $Win.Close() } else { $Win.Hide() } })
 
-# Technician PIN. The lockout counter is kept in memory, so restarting the tray
-# clears it. That is acceptable for a bench gate: admin actions are checked
-# again by the System script.
+# ---- Technician mode ----------------------------------------------------------------
+# The lockout counter is held in memory, so restarting the tray clears it. That is fine for
+# a bench gate: admin actions are checked again by script 08 on System.
 (G 'BtnUnlock').Add_Click({
     if ((Get-Date) -lt $script:LockedUntil) {
         (G 'TxtPinMsg').Text = 'Locked for a few minutes after too many wrong PINs. Try again later.'
@@ -625,10 +645,14 @@ $urgencyKey = {
         $script:Failures = 0
         (G 'TxtPin').Password = ''
         (G 'TxtPinMsg').Text = ''
-        Update-Tech
-        (G 'TxtTechMsg').Text = ''
-        if (Test-PinPlaceholder) { (G 'TxtTechMsg').Text = 'The PIN is still the placeholder 0000. Change it in script 08 before launch.' }
         $script:LastTechAction = Get-Date
+        Update-Tech
+        if (Test-PinPlaceholder) {
+            # Amber, not green: this must not be missed before launch
+            Set-Msg 'TxtTechMsg' 'The PIN is still the placeholder 0000. Change it in script 08 before launch.' '#B45309'
+        } else {
+            (G 'TxtTechMsg').Text = ''
+        }
         Show-Panel 'tech'
     } else {
         $script:Failures++
@@ -646,18 +670,18 @@ $urgencyKey = {
 (G 'BtnRunScript').Add_Click({
     $script:LastTechAction = Get-Date
     $num = ([string](G 'CmbScript').SelectedItem.Content -split ' ')[0]
-    Send-Request -Kind 'run-script' -Subject "Run Backed script $num" -Message "Technician asked for script $num to run now." -Script $num | Out-Null
-    (G 'TxtTechMsg').Text = "Sent. A ticket is raised so John can run script $num from Syncro."
+    Send-Request -Kind 'help' -Text "Please run Backed script $num on this PC now (asked from the technician panel)." | Out-Null
+    Set-Msg 'TxtTechMsg' "Sent. A ticket is raised so John can run script $num from Syncro." '#1E5E2E'
 })
 
-(G 'BtnOpenSyncro').Add_Click({
+(G 'BtnPortal').Add_Click({
     $script:LastTechAction = Get-Date
-    $url = Get-Val $script:Ini 'Device' 'AssetUrl' ''
-    if ($url -and $url.StartsWith($SyncroHost)) {
+    $url = Get-Val $script:S 'plan' 'portal' ''
+    if ($url -match '^https://') {
         Start-Process $url
-        (G 'TxtTechMsg').Text = 'Opened this PC in Syncro.'
+        Set-Msg 'TxtTechMsg' 'Opened the member portal.' '#1E5E2E'
     } else {
-        (G 'TxtTechMsg').Text = 'No Syncro link for this PC yet. Script 08 sets it on the next check.'
+        Set-Msg 'TxtTechMsg' 'No portal link for this customer yet.' '#B45309'
     }
 })
 
@@ -673,14 +697,13 @@ $urgencyKey = {
     }
     if ($found) {
         Start-Process $found
-        (G 'TxtTechMsg').Text = 'Started TM Toolset from the USB stick.'
+        Set-Msg 'TxtTechMsg' 'Started TM Toolset from the USB stick.' '#1E5E2E'
     } else {
-        (G 'TxtTechMsg').Text = 'TM Toolset is not on a USB stick plugged into this PC. Downloading it is not built yet.'
+        Set-Msg 'TxtTechMsg' 'TM Toolset is not on a USB stick plugged into this PC. Downloading it is not built yet.' '#B45309'
     }
 })
-#endregion
 
-#region Tray icon
+# ---- Tray icon ----------------------------------------------------------------------
 Add-Type -Namespace TMNative -Name Icons -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool DestroyIcon(System.IntPtr hIcon);'
 
 function New-TrayIcon {
@@ -704,28 +727,15 @@ function New-TrayIcon {
     return $icon
 }
 
-function Get-DotColour {
-    $worst = Get-Worst $script:Rows
-    if (-not $script:Ini -or $script:Ini.Count -eq 0) { $worst = 3 }
-    switch ($worst) {
-        0 { return [Drawing.Color]::FromArgb(30, 123, 58) }
-        1 { return [Drawing.Color]::FromArgb(43, 108, 176) }
-        2 { return [Drawing.Color]::FromArgb(180, 83, 9) }
-        default { return [Drawing.Color]::FromArgb(180, 35, 24) }
-    }
-}
-#endregion
-
-#region Main
+# ---- Start-up -----------------------------------------------------------------------
 $Win.Add_Closing({
     param($s, $e)
-    if (-not $Preview) { $e.Cancel = $true; $Win.Hide() }
+    if (-not $Preview -and -not $script:HelpOnly) { $e.Cancel = $true; $Win.Hide() }
 })
 
-$app = New-Object Windows.Application
 $app.ShutdownMode = 'OnExplicitShutdown'
 
-# Script picker for the technician panel: the twelve Backed scripts by number and name.
+# Script picker: the twelve Backed scripts
 $scriptNames = @('01 Scam tripwire', '02 Battery health', '03 Backup check', '04 Monthly tidy-up',
     '05 Health snapshot', '06 BitLocker key backup', '07 Account record', '08 Tray status and help requests',
     '09 Monthly report', '10 App updates (winget)', '11 Restart reminder', '12 Weekly checks')
@@ -740,6 +750,7 @@ Load-Status
 Show-Panel 'home'
 
 if ($Preview) {
+    if ($Help) { Open-Help 'help' }
     $Win.Show()
     [void]$app.Run($Win)
     exit
@@ -747,10 +758,19 @@ if ($Preview) {
 
 $created = $false
 $mutex = New-Object Threading.Mutex($true, 'Local\TM-Backed-Tray-v2', [ref]$created)
-if (-not $created) { exit }
+if (-not $created) {
+    # The tray is already running. The Start-menu "Get help" shortcut (-Help) still gets
+    # its own help window, which closes when it is done. Any other launch just exits.
+    if (-not $Help) { exit }
+    $script:HelpOnly = $true
+    $app.ShutdownMode = 'OnMainWindowClose'
+    Open-Help 'help'
+    [void]$app.Run($Win)
+    exit
+}
 
 $ni = New-Object Windows.Forms.NotifyIcon
-$ni.Icon = New-TrayIcon (Get-DotColour)
+$ni.Icon = New-TrayIcon (Get-DotColour $script:Overall)
 $ni.Text = 'Backed by Technical Merritt'
 $ni.Visible = $true
 
@@ -767,7 +787,7 @@ $ni.Add_MouseClick({
     if ($e.Button -eq [Windows.Forms.MouseButtons]::Left) { Show-Home; return }
     if ($e.Button -eq [Windows.Forms.MouseButtons]::Right) {
         if ([Windows.Forms.Control]::ModifierKeys -band [Windows.Forms.Keys]::Shift) {
-            # Hidden entry: Shift + right-click opens the technician PIN.
+            # Hidden entry: Shift + right-click opens the technician PIN
             Show-Panel 'pin'
             $Win.Show(); $Win.Activate()
         } else {
@@ -776,14 +796,13 @@ $ni.Add_MouseClick({
     }
 })
 
-# Refresh every minute: re-read status.ini and the icon colour. Also lock the
-# technician panel after 10 minutes without use.
+# Every minute: re-read status.ini and the icon colour. Lock the technician panel after 10 minutes unused.
 $timer = New-Object Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromSeconds(60)
 $timer.Add_Tick({
     $old = $ni.Icon
     Load-Status
-    $ni.Icon = New-TrayIcon (Get-DotColour)
+    $ni.Icon = New-TrayIcon (Get-DotColour $script:Overall)
     if ($old) { $old.Dispose() }
     if (($script:Panel -eq 'tech' -or $script:Panel -eq 'pin') -and ((Get-Date) - $script:LastTechAction).TotalMinutes -ge 10) {
         Reset-Gates
@@ -792,7 +811,8 @@ $timer.Add_Tick({
 })
 $timer.Start()
 
+if ($Help) { Open-Help 'help' ; $Win.Show(); $Win.Activate() }
+
 [void]$app.Run()
 $ni.Visible = $false
 $ni.Dispose()
-#endregion
