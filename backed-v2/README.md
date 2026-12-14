@@ -1,6 +1,6 @@
 # Backed tray v2
 
-Status: built and logic-tested on Linux (PowerShell 7), 255 checks passing. **The window, the tray
+Status: built and logic-tested on Linux (PowerShell 7), 258 checks passing. **The window, the tray
 icon and everything Windows-only have not been run on Windows since this round of changes.** Test on
 LAPTOP-G2LH868V before anything goes near a member's PC. See `TEST-CHECKLIST.md`.
 
@@ -200,7 +200,7 @@ machine in the config. Its sums are tested on PowerShell 7 on Linux; the live ca
 ## Testing
 
 Run `powershell -ExecutionPolicy Bypass -File .\tests\logic-tests.ps1` from `backed-v2`.
-Last run on Linux (PowerShell 7): 255 passed, 0 failed. The earlier version passed 82 of 82 on
+Last run on Linux (PowerShell 7): 258 passed, 0 failed. The earlier version passed 82 of 82 on
 Windows PowerShell 5.1; this version has not been run there yet. The tests do not cover the window,
 the tray icon, the screen picture, the restart button, the scheduled task, or any real Syncro call.
 To look at the window without installing anything:

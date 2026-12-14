@@ -410,7 +410,14 @@ $h = Read-Status
 Check 'run08 healthy: backups ok with a real backup line' (((Get-Checks $h) | Where-Object Title -eq 'Backups').State -eq 'ok')
 Check 'run08 healthy: battery at exactly 60% is not a warning (rule is below 60)' (((Get-Checks $h) | Where-Object Title -eq 'Battery').State -eq 'ok')
 Check 'run08 healthy: message blank means no message banner' ((Get-Val $h 'message' 'id') -eq '')
-Check 'run08 healthy: no restart row without restart.json' (@((Get-Checks $h) | Where-Object Title -eq 'Restart').Count -eq 0)
+Check 'run08 healthy: restart line is read live, even without restart.json' (@((Get-Checks $h) | Where-Object { $_.Title -eq 'Restart' -and $_.State -ne 'info' }).Count -eq 1)
+$StatusFile = Join-Path (Invoke-Script08 -Name 'bare' -Vars @{ REMOTE = 'None'; BACKUP = ''; COMET = ''; UPDATE = ''; WIN11 = ''; DRIVE = ''; BITLOCKER = ''; BATTERY = ''; MESSAGE = '' } -Setup { param($data) }).Data 'status.ini'
+$bare = Read-Status
+$bc = @{}; foreach ($c in (Get-Checks $bare)) { $bc[$c.Title] = $c }
+Check 'run08 new PC: lines with no data yet say Not checked yet' ($bc['Backups'].State -eq 'info' -and $bc['Security updates'].Text -match '^Not checked yet') (($bc.Keys | Sort-Object) -join ', ')
+Check 'run08 new PC: storage, antivirus-free and restart still filled in from the PC itself' ($bc['Storage'].State -ne 'info' -and $bc['Restart'].State -ne 'info')
+Check 'run08 new PC: Not checked yet does not turn the tray amber' ((Get-Overall $bare) -eq 'ok') (Get-Val $bare 'status' 'overall')
+$StatusFile = Join-Path $ok.Data 'status.ini'
 Check 'run08 healthy: overall ok when nothing needs a look' ((Get-Overall $h) -eq 'ok') ("overall=" + (Get-Val $h 'status' 'overall'))
 Check 'run08 healthy: no request history yet' ((Get-Numbered $h 'history' 'h').Count -eq 0)
 Check 'run08 healthy: blank Devices field still reads properly' ((Get-Val $h 'beforering' 'line2') -eq 'Your membership: Backed Complete. It covers your PCs.') (Get-Val $h 'beforering' 'line2')

@@ -541,9 +541,10 @@ if ($bt -match '^(\d+)%') {
 
 # ---- Checks from scripts 11 (restart) and 12 (weekly), read from this computer -------
 $rs = Read-Health 'restart.json'
-if ($rs -and $null -ne $rs.days) {
-    # live figure, so it resets as soon as they restart (script 11 only runs daily)
-    $bootNow = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+try { $bootNow = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime } catch { $bootNow = $null }
+if ($bootNow) {
+    # Read live on this PC every run, so it resets as soon as they restart. Script 11 is not
+    # needed for this line; it only supplies the restart reminder ([nudge]).
     $d = [int][Math]::Floor(((Get-Date) - $bootNow).TotalDays)
     $dw = if ($d -eq 1) { 'day' } else { 'days' }
     if ($d -ge 14)    { Add-Check 'warn' 'Restart' "$d $dw since a proper restart. Click to restart." }
@@ -561,10 +562,17 @@ if ($wk) {
     }
 }
 
+# A line that always shows but has nothing to report yet says so, rather than vanishing.
+# It is blue ("For information"), so it does not change the overall result.
+foreach ($t in $AlwaysShown) {
+    $have = @($checks | Where-Object { ($_ -split '\|', 3)[1] -eq $t }).Count -gt 0
+    if (-not $have) { Add-Check 'info' $t 'Not checked yet. This fills in after the first full check, usually within a day.' }
+}
+
 $overall = 'ok'
 if ($checks | Where-Object { $_ -like 'warn|*' })  { $overall = 'warn' }
 if ($checks | Where-Object { $_ -like 'alert|*' }) { $overall = 'alert' }
-if ($checks.Count -eq 0) { $overall = 'unknown' }
+if (@($checks | Where-Object { $_ -notlike 'info|*' }).Count -eq 0) { $overall = 'unknown' }
 
 $msg = Clean $Message
 $msgId = ''
