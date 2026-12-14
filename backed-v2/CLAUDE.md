@@ -28,6 +28,10 @@ These notes apply to every Claude Code session working in `backed-v2/`. Read the
 - Do not put a Syncro API key on a member's PC. Use only Syncro module functions.
 - TM-Toolset is read-only. Do not change it.
 
+## Antivirus
+- Emsisoft is John's main antivirus. Anything shipped (tray, scripts, installers) must work with it. Keep the exclusion list in `SWITCH-A-CUSTOMER-TO-BACKED.md` up to date, and say plainly when something new may need an exclusion.
+- Never advise excluding `cmd.exe` or `powershell.exe`.
+
 ## Member-facing text
 - Plain UK English.
 - Shop phone: 01923 549008.

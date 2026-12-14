@@ -18,6 +18,7 @@ LAPTOP-G2LH868V before anything goes near a member's PC. See `TEST-CHECKLIST.md`
 | `mockups/` | Panel mock-ups 1 to 12, with the real logo. Re-render with `node mockups/render.js`. |
 | `assets/` | Technical Merritt logo files (see below). |
 | `CUSTOM-FIELDS.md`, `SCRIPT-CHANGES.md`, `TEST-CHECKLIST.md` | Reference and test plan. |
+| `SWITCH-A-CUSTOMER-TO-BACKED.md` | How to put a customer on Backed in two steps, and the Emsisoft exclusions. |
 
 ## Logo files (`assets/`)
 
