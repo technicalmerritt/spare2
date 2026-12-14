@@ -477,7 +477,35 @@ Check 'storage bar: 118 free of 476 is 75% used' ((Get-StorageUse '118 GB free o
 Check 'storage bar: works inside a warning sentence' ((Get-StorageUse 'Getting full: 6 GB free of 238 GB. Free up space soon.') -eq 97)
 Check 'storage bar: no figures, no bar' ((Get-StorageUse 'Healthy') -eq -1)
 $c = Get-StorageCheck 120GB 476GB
-Check 'storage: plenty of room is OK' ($c.State -eq 'ok' -and $c.Text -eq '120 GB free of 476 GB')
+Check 'storage: plenty of room is OK, with the percentage free' ($c.State -eq 'ok' -and $c.Text -eq '120 GB free of 476 GB (25% free).') $c.Text
+$now3 = [datetime]'2026-12-14T12:00:00'
+function Hist($days, $gbPerWeek, $startGB = 300) { $o = @(); for ($d = 0; $d -le $days; $d += 0.25) { $o += [pscustomobject]@{ At = $now3.AddDays(-$days + $d); Used = [double](($startGB + $gbPerWeek * $d / 7) * 1GB) } }; return ,$o }
+$tr = Get-StorageTrend (Hist 14 10) $now3 (100GB)
+Check 'trend: 10 GB a week is reported as about 10 GB a week' ($tr.Known -and $tr.Text -match 'about 10 GB a week') $tr.Text
+Check 'trend: full date is free space divided by the weekly rate' ($tr.FullOn -and [Math]::Abs(($tr.FullOn - $now3).TotalDays - 70) -lt 1) ($tr.FullOn)
+Check 'trend: the date is written out in full' ($tr.Text -match 'full around \d{1,2} \w{3} 2027')
+$flat = Get-StorageTrend (Hist 14 0) $now3 (100GB)
+Check 'trend: a flat drive is reported as not filling up' ($flat.Known -and $flat.FullOn -eq $null -and $flat.Text -match '^Not filling up') $flat.Text
+$young = Get-StorageTrend (Hist 1.5 10) $now3 (100GB)
+Check 'trend: too little history gives no forecast, and says so' (-not $young.Known -and $young.Text -match 'about three days') $young.Text
+$none = Get-StorageTrend @() $now3 (100GB)
+Check 'trend: no readings at all is handled' (-not $none.Known -and $null -eq $none.FullOn)
+$slow = Get-StorageTrend (Hist 14 0.05) $now3 (100GB)
+Check 'trend: a very slow rise is not dressed up as growth' ($slow.Text -match '^Not filling up') $slow.Text
+$h = Add-StorageSample @() $now3 1
+$h = Add-StorageSample $h ($now3.AddHours(1)) 2
+Check 'history: a reading within six hours of the last is not added' (@($h).Count -eq 1)
+$h = Add-StorageSample $h ($now3.AddHours(7)) 3
+Check 'history: a reading six or more hours later is added' (@($h).Count -eq 2)
+$old = @([pscustomobject]@{ At = $now3.AddDays(-130); Used = 1 })
+Check 'history: readings older than 120 days are dropped' (@(Add-StorageSample $old $now3 5).Count -eq 1)
+$c10 = Get-StorageCheck 80GB 476GB 'Filling at about 10 GB a week.' 56
+Check 'storage: full within 60 days is a warning even with room left' ($c10.State -eq 'warn' -and $c10.Text -match 'Filling up') $c10.Text
+$c9 = Get-StorageCheck 40GB 476GB 'Not filling up.' $null
+Check 'storage: 40 GB of 476 GB (8% free) is below 10% and warns' ($c9.State -eq 'warn' -and $c9.Text -match 'not advised to let a drive drop below 10% free') $c9.Text
+$c5 = Get-StorageCheck 10GB 476GB 'x' 200
+Check 'storage: under 3 percent is action needed' ($c5.State -eq 'alert' -and $c5.Text -match 'Almost full') $c5.Text
+Check 'storage: no trend text when none is known' ((Get-StorageCheck 120GB 476GB '').Text -eq '120 GB free of 476 GB (25% free).')
 Check 'storage: under 10 GB free needs a look' ((Get-StorageCheck 8GB 120GB).State -eq 'warn')
 Check 'storage: under 3 GB free is action needed' ((Get-StorageCheck 2GB 238GB).State -eq 'alert' -and (Get-StorageCheck 2GB 238GB).Text -match '2 GB free of 238 GB')
 Check 'storage: a small free share on a big drive needs a look' ((Get-StorageCheck 60GB 1000GB).State -eq 'warn')

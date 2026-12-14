@@ -85,7 +85,7 @@ $Explain = [ordered]@{
     'Security updates'  = 'Windows updates close the gaps that viruses and scammers use. We check they are still arriving. They finish installing when you restart.'
     'Windows'           = 'Microsoft only fixes security problems in versions of Windows it still supports.'
     'Hard drive'        = 'The drive holds everything on this PC. It reports on its own health, wear and heat, and we read that report for early signs of trouble.'
-    'Storage'           = 'How much room is left on this PC. A nearly full PC runs slowly, and updates and backups can fail.'
+    'Storage'           = 'How much room is left on this PC, and how fast it is filling up. A drive that is more than nine-tenths full runs slowly, and updates and backups can start to fail. Keeping about a tenth free is the safe level.'
     'Encryption'        = 'Encryption scrambles the drive so nobody can read your files if the PC is lost or stolen. The recovery key is the spare key that gets you back in.'
     'Battery'           = 'Batteries hold less charge as they age. Below about 60% of the original capacity, you will notice it running out sooner.'
     'Restart'           = 'A proper restart finishes updates and clears out the things that slow a PC down. Closing the lid, or Shut down, does not always count. Use Restart.'
@@ -232,14 +232,73 @@ function Get-AntivirusCheck($Products) {
 }
 
 # v2: room left on the Windows drive. The tray draws a bar from "N GB free of M GB".
-function Get-StorageCheck([double]$FreeBytes, [double]$TotalBytes) {
+# v2: how fast the Windows drive is filling, from readings kept on this PC (storage-history.csv,
+# one reading about every six hours, the last 120 days). Pure functions, so they can be tested.
+$StorageWindowDays = 14
+function Format-StorageSize([double]$Bytes) {
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    if ($Bytes -ge 1GB) { return ([Math]::Round($Bytes / 1GB, 1)).ToString('0.#', $inv) + ' GB' }
+    return ([Math]::Max(1, [Math]::Round($Bytes / 1MB))).ToString('0', $inv) + ' MB'
+}
+
+function Add-StorageSample {
+    param($Samples, [datetime]$At, [double]$UsedBytes)
+    $list = @($Samples | Where-Object { $_ -and $_.At -ge $At.AddDays(-120) } | Sort-Object At)
+    $last = if ($list.Count) { $list[-1] } else { $null }
+    if ($last -and ($At - $last.At).TotalHours -lt 6) { return ,$list }
+    return ,@($list + @([pscustomobject]@{ At = $At; Used = $UsedBytes }))
+}
+
+# Returns Known (enough readings to forecast), the growth per week, the date the drive would be
+# full (or $null), and a sentence for the member.
+function Get-StorageTrend {
+    param($Samples, [datetime]$Now, [double]$FreeBytes)
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $win = @($Samples | Where-Object { $_ -and $_.At -ge $Now.AddDays(-$StorageWindowDays) -and $_.At -le $Now.AddMinutes(5) } | Sort-Object At)
+    $span = if ($win.Count -ge 2) { ($win[-1].At - $win[0].At).TotalDays } else { 0 }
+    if ($win.Count -lt 3 -or $span -lt 3) {
+        return @{ Known = $false; WeekBytes = $null; FullOn = $null; Text = 'Keeping track of how fast this fills. A forecast appears after about three days.' }
+    }
+    $xs = @($win | ForEach-Object { ($_.At - $Now).TotalDays })
+    $ys = @($win | ForEach-Object { [double]$_.Used })
+    $mx = ($xs | Measure-Object -Average).Average; $my = ($ys | Measure-Object -Average).Average
+    $num = 0.0; $den = 0.0
+    for ($i = 0; $i -lt $xs.Count; $i++) { $num += ($xs[$i] - $mx) * ($ys[$i] - $my); $den += ($xs[$i] - $mx) * ($xs[$i] - $mx) }
+    $perDay = if ($den -gt 0) { $num / $den } else { 0 }
+    $week = $perDay * 7
+    $days = [Math]::Round($span)
+    if ($week -lt 100MB) {
+        return @{ Known = $true; WeekBytes = $week; FullOn = $null; Text = "Not filling up. Over the last $days days its use has stayed about the same." }
+    }
+    $rate = Format-StorageSize $week
+    $daysToFull = $FreeBytes / $perDay
+    if ($daysToFull -gt 3650) {
+        return @{ Known = $true; WeekBytes = $week; FullOn = $null; Text = "Filling at about $rate a week. At this rate it will not fill for many years." }
+    }
+    $fullOn = $Now.AddDays($daysToFull)
+    return @{ Known = $true; WeekBytes = $week; FullOn = $fullOn; Text = "Filling at about $rate a week. At this rate it is full around $($fullOn.ToString('d MMM yyyy', $inv))." }
+}
+
+# The member's line. Under 10% free is not advised; under 3% is urgent. A forecast of full within
+# 60 days is a warning too, even while there is still room.
+function Get-StorageCheck {
+    param([double]$FreeBytes, [double]$TotalBytes, [string]$Trend = '', $FullInDays = $null)
     if ($TotalBytes -le 0) { return $null }
     $free = [Math]::Floor($FreeBytes / 1GB); $total = [Math]::Round($TotalBytes / 1GB)
-    $line = "$free GB free of $total GB"
     $share = $FreeBytes / $TotalBytes
-    if ($FreeBytes -lt 3GB -or $share -lt 0.03)  { return @{ State = 'alert'; Text = "Almost full: $line. Updates and backups can fail. Free up space, or ask John." } }
-    if ($FreeBytes -lt 10GB -or $share -lt 0.08) { return @{ State = 'warn';  Text = "Getting full: $line. Free up space soon." } }
-    return @{ State = 'ok'; Text = $line }
+    $pct = [int][Math]::Floor($share * 100)
+    $line = "$free GB free of $total GB ($pct% free)"
+    $tail = if ($Trend) { " $Trend" } else { '' }
+    if ($FreeBytes -lt 3GB -or $share -lt 0.03) {
+        return @{ State = 'alert'; Text = "Almost full: $line. Updates and backups can fail. Free up space now, or ask John.$tail" }
+    }
+    if ($FreeBytes -lt 10GB -or $share -lt 0.10) {
+        return @{ State = 'warn';  Text = "Getting full: $line. It is not advised to let a drive drop below 10% free, because Windows and updates slow down and can fail. Free up space soon.$tail" }
+    }
+    if ($null -ne $FullInDays -and $FullInDays -le 60) {
+        return @{ State = 'warn';  Text = "Filling up: $line.$tail Worth freeing space before then." }
+    }
+    return @{ State = 'ok'; Text = "$line.$tail" }
 }
 
 # ---- 1. Install / start the tray app -------------------------------------------------
@@ -421,11 +480,26 @@ if ($lu -match '(\d+) days? ago') {
     else              { Add-Check 'ok'   'Security updates' ("Up to date (last installed {0} day{1} ago)" -f $days, $(if ($days -eq 1) { '' } else { 's' })) }
 }
 
-# Storage space on the Windows drive
+# Storage space on the Windows drive, with how fast it is filling
 try {
     $sysDrive = if ($env:SystemDrive) { $env:SystemDrive } else { [IO.Path]::GetPathRoot($DataDir) }
     $di = New-Object IO.DriveInfo $sysDrive
-    $stCheck = Get-StorageCheck $di.AvailableFreeSpace $di.TotalSize
+    $histFile = Join-Path $DataDir 'storage-history.csv'
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $hist = @()
+    if (Test-Path -LiteralPath $histFile) {
+        $hist = @(Get-Content -LiteralPath $histFile -Encoding UTF8 | ForEach-Object {
+            $f = $_ -split ','
+            try { [pscustomobject]@{ At = [datetime]::Parse($f[0], $inv, [Globalization.DateTimeStyles]::RoundtripKind); Used = [double]$f[1] } } catch { }
+        } | Where-Object { $_ })
+    }
+    $now = Get-Date
+    $used = [double]($di.TotalSize - $di.AvailableFreeSpace)
+    $hist = Add-StorageSample $hist $now $used
+    try { Set-Content -LiteralPath $histFile -Value @($hist | ForEach-Object { $_.At.ToString('o', $inv) + ',' + [long]$_.Used }) -Encoding UTF8 } catch { }
+    $trend = Get-StorageTrend $hist $now $di.AvailableFreeSpace
+    $fullDays = if ($trend.FullOn) { ($trend.FullOn - $now).TotalDays } else { $null }
+    $stCheck = Get-StorageCheck $di.AvailableFreeSpace $di.TotalSize $trend.Text $fullDays
     if ($stCheck) { Add-Check $stCheck.State 'Storage' $stCheck.Text }
 } catch { }
 

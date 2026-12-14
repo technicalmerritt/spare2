@@ -1,6 +1,6 @@
 # Backed tray v2
 
-Status: built and logic-tested on Linux (PowerShell 7), 241 checks passing. **The window, the tray
+Status: built and logic-tested on Linux (PowerShell 7), 255 checks passing. **The window, the tray
 icon and everything Windows-only have not been run on Windows since this round of changes.** Test on
 LAPTOP-G2LH868V before anything goes near a member's PC. See `TEST-CHECKLIST.md`.
 
@@ -15,7 +15,7 @@ LAPTOP-G2LH868V before anything goes near a member's PC. See `TEST-CHECKLIST.md`
 | `server/comet-sync.ps1` | Backed Up (Comet) link. Runs on John's own machine, never a member's PC. Written and logic-tested; **not yet run against the real Comet server or Syncro**. |
 | `server/comet-sync.config.example.json` | Settings template for the link. The real settings and key files stay out of the repo. |
 | `tests/logic-tests.ps1` | Automatic tests. |
-| `mockups/` | Panel mock-ups 1 to 11, with the real logo. Re-render with `node mockups/render.js`. |
+| `mockups/` | Panel mock-ups 1 to 12, with the real logo. Re-render with `node mockups/render.js`. |
 | `assets/` | Technical Merritt logo files (see below). |
 | `CUSTOM-FIELDS.md`, `SCRIPT-CHANGES.md`, `TEST-CHECKLIST.md` | Reference and test plan. |
 
@@ -83,7 +83,7 @@ Six lines always show, because their answer changes and matters:
 | Antivirus | Read on the PC by script 08 from Windows Security, so it names whichever product is switched on (Emsisoft, Defender or another) and warns if it is off or its updates are behind. No key needed. |
 | Backups | Backed Up (Comet) when linked, otherwise the old "Backup status" field. |
 | Security updates | As before. |
-| Storage | Read on the PC by script 08. Shown as a bar. Amber under 10 GB or 8% free, red under 3 GB or 3%. "Free up space" button. |
+| Storage | Read on the PC by script 08. Shown as a bar, with the percentage free, how fast the drive is filling (GB a week) and the date it would be full at that rate. Amber under 10% or 10 GB free, or when the forecast says full within 60 days. Red under 3% or 3 GB. "Free up space" button. The forecast needs about three days of readings, kept in `storage-history.csv` on the PC. |
 | Restart | As before. |
 
 Every other line (Windows, Hard drive, Encryption, Battery, Wi-Fi, Broadband) shows **only when it needs
@@ -200,7 +200,7 @@ machine in the config. Its sums are tested on PowerShell 7 on Linux; the live ca
 ## Testing
 
 Run `powershell -ExecutionPolicy Bypass -File .\tests\logic-tests.ps1` from `backed-v2`.
-Last run on Linux (PowerShell 7): 241 passed, 0 failed. The earlier version passed 82 of 82 on
+Last run on Linux (PowerShell 7): 255 passed, 0 failed. The earlier version passed 82 of 82 on
 Windows PowerShell 5.1; this version has not been run there yet. The tests do not cover the window,
 the tray icon, the screen picture, the restart button, the scheduled task, or any real Syncro call.
 To look at the window without installing anything:
