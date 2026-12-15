@@ -106,7 +106,7 @@ and changes nothing on its own:
 
 | Fix | What it does |
 |---|---|
-| Check my internet | Tests the router, the internet and website look-up, and says in plain English which one is at fault. "Ask John about this" puts the result into a help request. |
+| Check my internet | Tests the router, the internet and website look-up, and says in plain English which one is at fault. "Tell John about this" puts the result into a help request. |
 | Restart this PC | Asks first, then restarts after 10 seconds. |
 | Fix my printer | Asks first. Leaves a marker file; script 08 (within 15 minutes) clears stuck print jobs and restarts the Windows print service, then the screen says it is done. Waiting print jobs are lost; documents are not touched. This is the only fix script 08 will run, and nothing inside the marker file is read. |
 | Free up space | Shows how full the drive is. The button opens Windows' own Storage screen. The tray deletes nothing. |
@@ -194,7 +194,7 @@ machine in the config. Its sums are tested on PowerShell 7 on Linux; the live ca
 
 - A console window may flash for a moment at sign-in, because the tray is a PowerShell script.
 - The pop-up by the clock may be labelled "Windows PowerShell" by Windows.
-- "Close Backed for now" lasts until script 08 next runs (up to 15 minutes) or the next sign-in.
+- There is no "Close Backed" item in the menu: script 08 restarted the tray within 15 minutes anyway. To hide the icon, use the Windows taskbar settings.
 - The tray keeps its own small log and its list of announced messages in
   `%LOCALAPPDATA%\TechnicalMerritt\Backed\` (`tray.log`, `seen.txt`).
 

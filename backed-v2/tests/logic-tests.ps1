@@ -603,6 +603,18 @@ Check 'stale: tray tip fits and says out of date' ((Get-TrayTip 'stale') -match 
 Check 'request: says who sent it and from which PC' ($body -match '(?m)^From: ')
 Check 'tray: the single-instance name is let go before a restart' ($trayText -match '\$mutex\.Dispose\(\)')
 
+# --- 15 Dec: wording, pop-up name, picture privacy, menu
+Check 'wording: the tray never claims John already knows or is already acting' (($s08Text + $trayText) -notmatch 'John has been told|John will be in touch|is looking into it|s on it\.|will finish this with you|will get in touch|are being checked')
+Check 'wording: a line that needs attention offers Tell John about this' ($trayText -match "Content = 'Tell John about this'")
+$toastFn = $trayText.Substring($trayText.IndexOf('function Get-ToastXml'), $trayText.IndexOf('# A pop-up by the clock') - $trayText.IndexOf('function Get-ToastXml'))
+Invoke-Expression $toastFn
+$tx = [xml](Get-ToastXml 'A message from John' 'Closed 24 & 25 Dec <back on 27th>')
+Check 'pop-up: text with & and < is carried safely' (@($tx.toast.visual.binding.text)[0] -eq 'A message from John' -and @($tx.toast.visual.binding.text)[1] -eq 'Closed 24 & 25 Dec <back on 27th>')
+Check 'pop-up: sent under the tray''s own name, with the balloon as the fallback' ($trayText.Contains('CreateToastNotifier($AppId)') -and $trayText.Contains('AppUserModelId\$AppId') -and $trayText.Contains("'DisplayName', 'Backed by Technical Merritt'") -and $trayText.Contains('ShowBalloonTip'))
+Check 'picture: locked to the sender before the screen is captured' ($trayText.IndexOf('Protect-OwnFile $png') -gt 0 -and $trayText.IndexOf('Protect-OwnFile $png') -lt $trayText.IndexOf('& $Capture $png'))
+Check 'menu: account link offered, and no Close item' ($trayText.Contains("'My account and invoices'") -and -not $trayText.Contains('Close Backed for now'))
+Check 'run08: sent requests are kept 14 days on the PC' ($s08Text.Contains('AddDays(-14)') -and -not $s08Text.Contains('AddDays(-60)'))
+
 # --- tray: the running-now state
 Check 'tray: busy state reads Running now and ranks with OK' ((Get-Style 'busy').Word -eq 'Running now' -and (Get-Style 'busy').Rank -eq 0)
 Check 'tray: Add Backed Up is only offered to someone without it' ($trayText -match "Text -match 'No backup found\|OneDrive'")

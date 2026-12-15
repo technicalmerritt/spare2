@@ -7,7 +7,7 @@
 - Record each result as pass, fail or not run.
 
 ## Already done (Linux, PowerShell 7)
-`tests/logic-tests.ps1`: 272 passed, 0 failed. This covers the status reader, request files, the
+`tests/logic-tests.ps1`: 279 passed, 0 failed. This covers the status reader, request files, the
 waiting list, the screenshot file naming, plain-text conversion, link checks, the tray's layout
 names, ASCII-only files, script 08 run with stubs, and script 13 parsing and being read-only. It
 does not cover anything below.
@@ -42,13 +42,13 @@ does not cover anything below.
 |---|---|---|---|
 | 3.1 | Tray icon by the clock; left-click | Icon is the Technical Merritt mark with a coloured dot. Window opens just above the clock, Segoe UI | |
 | 3.1a | Hover over the icon | "Backed by Technical Merritt: all good" (or the current state) | |
-| 3.1b | Right-click the icon | Open, Get help, Is this a scam?, Ring the shop, website, Close Backed for now. Menu closes when you click away | |
+| 3.1b | Right-click the icon | Open, Get help, Is this a scam?, Ring the shop, website, My account and invoices (only when the portal link field is filled in). No "Close Backed" item. Menu closes when you click away | |
 | 3.2 | Headline and rows | Match `status.ini`. Problems are listed first | |
 | 3.2a | Click a line | Opens with a plain-English explanation; the arrow turns. Click again to close | |
 | 3.2b | Restart line, "Restart now" | Asks first. "No" does nothing. "Yes" restarts the PC after about 10 seconds | |
 | 3.2c | Small screen (or many lines) | The list scrolls; the window never runs off the screen | |
 | 3.3 | Backups row when not backed up | Amber, "Needs a look" | |
-| 3.4 | Click a row; "Ask John about this" | Detail shows; help form opens with the text filled in | |
+| 3.4 | Click a row; "Tell John about this" | Detail shows; help form opens with the text filled in | |
 | 3.5 | Tips | Two tips shown | |
 | 3.6 | "Your membership covers N devices" | N from the Devices field | |
 | 3.7 | "Before you ring" | Three lines, `{Tier}` and `{Devices}` filled in, phone 01923 549008 | |
@@ -92,6 +92,10 @@ These permission commands have never run on Windows. Do 4a.1 first: if it fails,
 | 4a.7 | Stop the cloned script 08 for 3 days (or set status.ini's date back with PowerShell as admin) | Headline changes from "All good" to "Checks are out of date", blue dot on the icon, and a line saying how old they are | |
 | 4a.8 | Drop 12 small request files in at once | 10 tickets on the first run, 2 on the next | |
 | 4a.9 | On a Windows 10 PC and a Windows 11 PC | The Windows line is right on each without relying on the "Win11 ready" field | |
+| 4a.10 | Set a "Backed message" on the test asset and wait for the pop-up by the clock | The pop-up is headed "Backed by Technical Merritt" with the logo, NOT "Windows PowerShell". If it still says PowerShell, look in `%LOCALAPPDATA%\TechnicalMerritt\Backed\tray.log` for "Toast failed" | |
+| 4a.11 | Send a request with a picture, then as a second Windows account try to open the `.png` in `requests\` before script 08 collects it | Refused. Script 08 still uploads it and moves it to `sent\` | |
+| 4a.12 | Open a line that needs attention | No line says John already knows. The button reads "Tell John about this" and opens the help form with the line's text filled in | |
+| 4a.13 | Taskbar and Alt-Tab while the Backed window is open | Shows the Backed logo and name, not grouped with PowerShell | |
 
 ## 5. Script 13 (technician checks, run from Syncro on the test PC)
 | # | Step | Expected | Result |

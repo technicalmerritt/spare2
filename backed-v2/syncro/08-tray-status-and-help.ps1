@@ -79,7 +79,7 @@ $Tips = @(
 # What each line means, shown when the member clicks it. The name on the left must match the
 # line's title exactly. Leave a line out and the tray shows a short default instead.
 $Explain = [ordered]@{
-    'Scam check'        = 'We look for remote-control programs, the kind scammers ask people to install, and for changes to where this PC goes to find websites. If something turns up that John did not put there, he will get in touch.'
+    'Scam check'        = 'We look for remote-control programs, the kind scammers ask people to install, and for changes to where this PC goes to find websites. If something turns up that John did not put there, open this line and choose Tell John about this.'
     'Antivirus'         = 'Antivirus stops viruses and other harmful programs. We check that it is switched on and still getting its updates.'
     'Backups'           = 'A backup is a second copy of your files kept away from this PC. If the PC breaks, is lost or is stolen, your photos and documents are still safe.'
     'Security updates'  = 'Windows updates close the gaps that viruses and scammers use. We check they are still arriving. They finish installing when you restart.'
@@ -501,8 +501,8 @@ $wk = Read-Health 'weekly.json'
 $rt = Clean $RemoteTools
 $dnsKnown = [bool]($wk -and $wk.internet)
 $dnsBad = ($dnsKnown -and $wk.internet.state -eq 'alert')
-if ($rt -and $rt -notmatch '^None') { Add-Check 'alert' 'Scam check' 'Remote-control software found. John will be in touch.' }
-elseif ($dnsBad)                     { Add-Check 'alert' 'Scam check' 'Something has changed how your computer finds websites. John has been told.' }
+if ($rt -and $rt -notmatch '^None') { Add-Check 'alert' 'Scam check' 'Remote-control software was found on this PC. If you did not expect that, tell John now.' }
+elseif ($dnsBad)                     { Add-Check 'alert' 'Scam check' 'Something has changed how this PC finds websites. Please tell John.' }
 elseif ($rt -and $dnsKnown)          { Add-Check 'ok'    'Scam check' 'No remote-control tools found, and no signs of tampering' }
 elseif ($rt)                         { Add-Check 'ok'    'Scam check' 'No remote-control tools found' }
 
@@ -527,7 +527,7 @@ elseif ($bk) {
 $lu = Clean $LastUpdate
 if ($lu -match '(\d+) days? ago') {
     $days = [int]$Matches[1]
-    if ($days -gt 45) { Add-Check 'warn' 'Security updates' "Last update was $days days ago. John is looking into it." }
+    if ($days -gt 45) { Add-Check 'warn' 'Security updates' "Last update was $days days ago. That is too long. Please tell John." }
     else              { Add-Check 'ok'   'Security updates' ("Up to date (last installed {0} day{1} ago)" -f $days, $(if ($days -eq 1) { '' } else { 's' })) }
 }
 
@@ -571,8 +571,8 @@ $wear = if ($wk -and $wk.drive -and $null -ne $wk.drive.wearPct) { [int]$wk.driv
 $hot = [bool]($wk -and $wk.drive -and $wk.drive.hot)
 if ($dh -or $null -ne $wear -or $hot) {
     $dState = 'ok'; $dNotes = @()
-    if ($dh -match 'Warning|Unhealthy|Unknown') { $dState = 'alert'; $dNotes += 'Showing signs of wear. Your files are being checked.' }
-    if ($null -ne $wear -and $wear -ge 80)     { $dState = 'alert'; $dNotes += "$wear% of its working life used. John will be in touch about a replacement." }
+    if ($dh -match 'Warning|Unhealthy|Unknown') { $dState = 'alert'; $dNotes += 'Showing signs of wear. Please tell John, and make sure your files are backed up.' }
+    if ($null -ne $wear -and $wear -ge 80)     { $dState = 'alert'; $dNotes += "$wear% of its working life used. Please tell John, so it can be replaced before it fails." }
     elseif ($null -ne $wear -and $wear -ge 60) { if ($dState -eq 'ok') { $dState = 'warn' }; $dNotes += "$wear% of its working life used." }
     if ($hot) { if ($dState -eq 'ok') { $dState = 'warn' }; $dNotes += 'It has been running hot. A dust clean usually fixes it.' }
     if ($dNotes.Count -eq 0) { $dNotes += $(if ($null -ne $wear) { "Healthy, $wear% of its working life used" } else { 'Healthy' }) }
@@ -582,8 +582,8 @@ if ($dh -or $null -ne $wear -or $hot) {
 # Encryption / BitLocker
 $bl = Clean $BitLocker
 if ($bl) {
-    if ($bl -match 'NO KEY')            { Add-Check 'alert' 'Encryption' 'Encrypted, but John doesn''t hold a recovery key yet. He''s on it.' }
-    elseif ($bl -match 'protection OFF') { Add-Check 'warn'  'Encryption' 'Partly set up. John will finish this with you.' }
+    if ($bl -match 'NO KEY')            { Add-Check 'alert' 'Encryption' 'Encrypted, but John doesn''t hold a recovery key yet. Please tell John.' }
+    elseif ($bl -match 'protection OFF') { Add-Check 'warn'  'Encryption' 'Partly set up. Please tell John, so it can be finished.' }
     elseif ($bl -match 'key held')       { Add-Check 'ok'    'Encryption' 'On, and John holds your recovery key' }
     elseif ($bl -match 'not encrypted|No BitLocker') { Add-Check 'ok' 'Encryption' 'Not encrypted (normal for many home PCs)' }
 }
@@ -719,9 +719,9 @@ if ($WriteTrayStatusToAsset) {
     try { Set-Asset-Field -Name 'Tray status' -Value "$overall, $($checks.Count) checks, $(Get-Date -Format 'd MMM yyyy HH:mm')" } catch { }
 }
 
-# Keep 60 days of sent requests
+# Keep 14 days of sent requests (and their pictures) on this PC. The ticket in Syncro is the record.
 Get-ChildItem $SentDir -File -ErrorAction SilentlyContinue |
-    Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-60) } |
+    Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-14) } |
     Remove-Item -Force -ErrorAction SilentlyContinue
 
 Write-Output ("Tray status: {0}, {1} checks, {2} request(s) turned into tickets." -f $overall, $checks.Count, $ticketsMade)

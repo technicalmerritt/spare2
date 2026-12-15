@@ -356,6 +356,21 @@ function Get-PrinterNote {
     return @{ State = 'info'; Text = 'Clears stuck print jobs and restarts printing on this PC. Anything waiting to print is cancelled.' }
 }
 
+# Makes a file readable only by the person who made it, the system and administrators.
+# (The sender owns the file, so no admin rights are needed.) Does nothing where it cannot.
+function Protect-OwnFile {
+    param([string]$Path)
+    try {
+        $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $sec = New-Object Security.AccessControl.FileSecurity
+        $sec.SetAccessRuleProtection($true, $false)
+        foreach ($who in @($me, (New-Object Security.Principal.SecurityIdentifier 'S-1-5-18'), (New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544'))) {
+            $sec.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule $who, 'FullControl', 'Allow'))
+        }
+        [IO.File]::SetAccessControl($Path, $sec)
+    } catch { try { Write-Log ('Could not lock ' + $Path + ': ' + $_.Exception.Message) } catch { } }
+}
+
 # ---- Requests (the live file format: Urgent line, ---, then the member's words) -----
 # scam-*.txt is a scam request. help-*.txt is everything else. Script 08 reads both.
 # -Capture is a script block that saves a screenshot to the path it is given. Script 08
@@ -380,7 +395,15 @@ function Send-Request {
     $shot = 'no'
     if ($Capture) {
         $png = Join-Path $RequestDir ($name + '.png')
-        try { & $Capture $png; if (Test-Path -LiteralPath $png) { $shot = 'yes' } }
+        try {
+            # An empty file first, locked to the sender, so no other account on this PC can open
+            # the picture while it waits for script 08.
+            [IO.File]::WriteAllBytes($png, [byte[]]@())
+            Protect-OwnFile $png
+            & $Capture $png
+            if ((Test-Path -LiteralPath $png) -and (Get-Item -LiteralPath $png).Length -gt 0) { $shot = 'yes' }
+            else { Remove-Item -LiteralPath $png -Force -ErrorAction SilentlyContinue }
+        }
         catch { Remove-Item -LiteralPath $png -Force -ErrorAction SilentlyContinue }
     }
     $from = ((Convert-ToAscii ([string]$env:USERNAME + ' on ' + [string]$env:COMPUTERNAME)) -replace '[\r\n]', ' ').Trim()
@@ -551,7 +574,7 @@ $Xaml = @'
         <CheckBox x:Name="ChkShot" Margin="0,14,0,0">
           <TextBlock TextWrapping="Wrap" Text="Include a picture of my screen, so John can see what I see"/>
         </CheckBox>
-        <TextBlock Text="The picture shows everything on your screen. This window is hidden while it is taken." Foreground="#4A5568" FontSize="12" TextWrapping="Wrap" Margin="20,2,0,0"/>
+        <TextBlock Text="The picture shows everything on your screen, so close anything private first. It goes only to John, with your request. This window is hidden while it is taken." Foreground="#4A5568" FontSize="12" TextWrapping="Wrap" Margin="20,2,0,0"/>
         <TextBlock x:Name="TxtHelpError" Text="" Foreground="#B42318" Margin="0,10,0,0" TextWrapping="Wrap"/>
         <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
           <Button x:Name="BtnSend" Content="Send to John" Padding="16,7" Background="White" BorderBrush="#2B6CB0" Foreground="#193661" FontWeight="SemiBold"/>
@@ -589,7 +612,7 @@ $Xaml = @'
             <Border x:Name="NetBox" BorderThickness="1" CornerRadius="4" Padding="10" Margin="0,10,0,0" Visibility="Collapsed">
               <StackPanel>
                 <TextBlock x:Name="TxtNetResult" TextWrapping="Wrap"/>
-                <Button x:Name="BtnNetAsk" Content="Ask John about this" Padding="12,5" Margin="0,8,0,0" HorizontalAlignment="Left" Background="White" BorderBrush="#2B6CB0" Visibility="Collapsed"/>
+                <Button x:Name="BtnNetAsk" Content="Tell John about this" Padding="12,5" Margin="0,8,0,0" HorizontalAlignment="Left" Background="White" BorderBrush="#2B6CB0" Visibility="Collapsed"/>
               </StackPanel>
             </Border>
           </StackPanel>
@@ -832,7 +855,7 @@ function Open-Settings {
 # ---- One-click requests (Add Backed Up, Add a device) -------------------------------
 function Send-Quick {
     param([string]$Key, [string]$Question, [string]$Text)
-    if ($script:Asked.ContainsKey($Key)) { Set-Msg 'TxtNote' 'You have already asked. John will be in touch.' '#1E5E2E'; return }
+    if ($script:Asked.ContainsKey($Key)) { Set-Msg 'TxtNote' 'You have already asked. It is with John.' '#1E5E2E'; return }
     $answer = [Windows.MessageBox]::Show($Win, $Question, 'Backed by Technical Merritt', 'YesNo', 'Question')
     if ($answer -ne 'Yes') { return }
     try {
@@ -924,13 +947,13 @@ function New-Row {
         $add.Content = 'Add Backed Up'; $add.Padding = '12,5'; $add.Margin = $gap
         $add.Background = [Windows.Media.Brushes]::White; $add.BorderBrush = & $Brush '#CBD5E0'
         $add.Add_Click({
-            Send-Quick 'backedup' "Ask John about adding Backed Up to this PC?`n`nBacked Up keeps a copy of your files away from this PC. John will get in touch about it." 'Please add Backed Up to this PC.'
+            Send-Quick 'backedup' "Ask John about adding Backed Up to this PC?`n`nBacked Up keeps a copy of your files away from this PC. Your request goes to John as a help request." 'Please add Backed Up to this PC.'
         })
         [void]$btns.Children.Add($add)
     }
     if (-not $fine) {
         $ask = New-Object Windows.Controls.Button
-        $ask.Content = 'Ask John about this'; $ask.Padding = '12,5'; $ask.Margin = $gap
+        $ask.Content = 'Tell John about this'; $ask.Padding = '12,5'; $ask.Margin = $gap
         $ask.Background = [Windows.Media.Brushes]::White; $ask.BorderBrush = & $Brush '#2B6CB0'
         $ask.Tag = $Item
         $ask.Add_Click({ param($s, $e) Open-Help 'help' ('About "' + $s.Tag.Title + '": ' + $s.Tag.Text + "`r`n") })
@@ -1331,7 +1354,7 @@ function Show-Sent {
 (G 'BtnScamHome').Add_Click({ Open-Help 'scam' })
 (G 'BtnRestartNudge').Add_Click({ Request-Restart })
 (G 'BtnAddDevice').Add_Click({
-    Send-Quick 'device' "Ask John about adding another device to your membership?`n`nHe will get in touch about it." 'Please add a device to my Backed membership.'
+    Send-Quick 'device' "Ask John about adding another device to your membership?`n`nYour request goes to John as a help request." 'Please add a device to my Backed membership.'
 })
 (G 'BtnMyRequests').Add_Click({ Update-Requests; Show-Panel 'requests' })
 (G 'BtnTools').Add_Click({ Open-Tools })
@@ -1378,7 +1401,51 @@ $Win.Add_PreviewKeyDown({
 $Win.Add_SizeChanged({ if ($Win.IsVisible) { Set-WindowPlace } })
 
 # ---- Logo and tray icon ---------------------------------------------------------------
-Add-Type -Namespace TMNative -Name Icons -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool DestroyIcon(System.IntPtr hIcon);'
+Add-Type -Namespace TMNative -Name Icons -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool DestroyIcon(System.IntPtr hIcon);
+[System.Runtime.InteropServices.DllImport("shell32.dll")] public static extern int SetCurrentProcessExplicitAppUserModelID([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] string AppID);
+'@
+
+# Windows names the program behind every pop-up message. Without this it says "Windows
+# PowerShell", which looks like a scam. This gives the tray its own name and logo, for this user
+# only (no admin rights needed), and tells Windows this process goes by that name.
+$AppId = 'TechnicalMerritt.Backed'
+function Register-AppName {
+    try {
+        # One small entry in this user's own part of the registry: the name and logo to show.
+        $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Software\Classes\AppUserModelId\$AppId")
+        $key.SetValue('DisplayName', 'Backed by Technical Merritt')
+        $ico = Join-Path $DataDir 'backed.ico'
+        if (Test-Path -LiteralPath $ico) { $key.SetValue('IconUri', $ico) }
+        $key.Close()
+    } catch { Write-Log ('App name not registered: ' + $_.Exception.Message) }
+    try { [void][TMNative.Icons]::SetCurrentProcessExplicitAppUserModelID($AppId) } catch { Write-Log ('App name not set: ' + $_.Exception.Message) }
+}
+Register-AppName
+
+# The XML for a Windows pop-up message. Kept apart so it can be tested.
+function Get-ToastXml {
+    param([string]$Title, [string]$Text)
+    $t = [Security.SecurityElement]::Escape(($Title + '').Trim())
+    $b = [Security.SecurityElement]::Escape(($Text + '').Trim())
+    return "<toast><visual><binding template=`"ToastGeneric`"><text>$t</text><text>$b</text></binding></visual></toast>"
+}
+
+# A pop-up by the clock, under the tray's own name. If Windows will not show it that way, the
+# old tray balloon is used, so the message is never lost.
+function Show-Toast {
+    param([string]$Title, [string]$Text)
+    try {
+        [void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+        [void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
+        $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+        $xml.LoadXml((Get-ToastXml $Title $Text))
+        $toast = New-Object Windows.UI.Notifications.ToastNotification $xml
+        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($AppId).Show($toast)
+        return
+    } catch { Write-Log ('Toast failed, using the tray balloon: ' + $_.Exception.Message) }
+    try { $script:Ni.ShowBalloonTip(15000, $Title, $Text, [Windows.Forms.ToolTipIcon]::None) } catch { }
+}
 
 # The logo mark as a square picture, drawn from the same paths as the header.
 function New-MarkImage {
@@ -1462,9 +1529,10 @@ function Show-News {
         $key = "n:$nid"; $title = 'Restart reminder'; $text = $ntx
     }
     if (-not $key) { return }
-    if ($text.Length -gt 240) { $text = $text.Substring(0, 237) + '...' }
+    if ($text.Length -gt 180) { $text = $text.Substring(0, 177) + '...' }
     Add-Seen $key
-    $script:Ni.ShowBalloonTip(15000, $title, $text, [Windows.Forms.ToolTipIcon]::None)
+    if ($text -notmatch '[.!?]$') { $text += '.' }
+    Show-Toast $title ($text + ' Click the Backed icon by the clock to read more.')
 }
 
 # ---- Start-up -----------------------------------------------------------------------
@@ -1528,8 +1596,7 @@ function Build-Menu {
     if (Get-WhatsAppUrl (Get-Val $script:S 'plan' 'whatsapp' '')) { Add-MenuItem 'Message us on WhatsApp' { Open-Link (Get-WhatsAppUrl (Get-Val $script:S 'plan' 'whatsapp' '')) } }
     if (Test-SafeUrl (Get-Val $script:S 'plan' 'booking' '')) { Add-MenuItem 'Book a visit' { Open-Link (Get-Val $script:S 'plan' 'booking' '') } }
     if (Test-SafeUrl (Get-Val $script:S 'plan' 'website' '')) { Add-MenuItem 'Technical Merritt website' { Open-Link (Get-Val $script:S 'plan' 'website' '') } }
-    [void]$menu.Items.Add((New-Object Windows.Forms.ToolStripSeparator))
-    Add-MenuItem 'Close Backed for now' { $script:Ni.Visible = $false; $app.Shutdown() }
+    if (Test-SafeUrl (Get-Val $script:S 'plan' 'portal' '')) { Add-MenuItem 'My account and invoices' { Open-Link (Get-Val $script:S 'plan' 'portal' '') } }
 }
 Build-Menu
 $ni.ContextMenuStrip = $menu
