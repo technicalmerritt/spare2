@@ -12,7 +12,7 @@ These notes apply to every Claude Code session working in `backed-v2/`. Read the
 - Do not use the Oaklands logos in `tm-toolset` (`logo-oaklands.svg`, etc.). They belong to another business.
 
 ## Git
-- Work on branch `tm/kind-newton-b37vgx` only.
+- Work on branch `backed-tray` only.
 - Do not create a pull request unless asked.
 - Use the commit attribution lines the session gives you.
 - Do not put model identifiers in code, comments or documents.
