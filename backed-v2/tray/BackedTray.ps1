@@ -206,10 +206,25 @@ function Get-IconPath {
     return 'M12 4 A8 8 0 1 0 12 20 A8 8 0 1 0 12 4 Z M12 11 V16 M12 8 H12.01'
 }
 
+# How many whole days old the status file is. 0 when it is fresh or missing.
+function Get-StatusAgeDays {
+    param([datetime]$Now = (Get-Date))
+    try {
+        if (Test-Path -LiteralPath $StatusFile) {
+            return [int][Math]::Max(0, [Math]::Floor(($Now - (Get-Item -LiteralPath $StatusFile).LastWriteTime).TotalDays))
+        }
+    } catch { }
+    return 0
+}
+
+# Checks older than this many days are not trusted: the tray stops saying "All good".
+$StaleDays = 3
+
 function Get-Overall {
-    param($S)
+    param($S, [int]$AgeDays = 0)
     $o = (Get-Val $S 'status' 'overall' 'unknown').ToLowerInvariant()
     if (-not $S -or $S.Count -eq 0) { return 'unknown' }
+    if ($AgeDays -ge $StaleDays) { return 'stale' }
     return $o
 }
 
@@ -219,6 +234,7 @@ function Get-Headline {
         'alert'   { return 'Action needed on this PC' }
         'warn'    { return 'Something needs a look' }
         'ok'      { return 'All good' }
+        'stale'   { return 'Checks are out of date' }
         default   { return 'Still setting up' }
     }
 }
@@ -240,6 +256,7 @@ function Get-TrayTip {
         'alert' { return 'Backed by Technical Merritt: action needed' }
         'warn'  { return 'Backed by Technical Merritt: something needs a look' }
         'ok'    { return 'Backed by Technical Merritt: all good' }
+        'stale' { return 'Backed by Technical Merritt: checks are out of date' }
         default { return 'Backed by Technical Merritt' }
     }
 }
@@ -366,8 +383,9 @@ function Send-Request {
         try { & $Capture $png; if (Test-Path -LiteralPath $png) { $shot = 'yes' } }
         catch { Remove-Item -LiteralPath $png -Force -ErrorAction SilentlyContinue }
     }
+    $from = ((Convert-ToAscii ([string]$env:USERNAME + ' on ' + [string]$env:COMPUTERNAME)) -replace '[\r\n]', ' ').Trim()
     $content = "Urgent: $urgentLine`r`nUrgency: $label`r`nSent: " + (Get-Date).ToString('d MMM yyyy HH:mm') +
-               "`r`nReference: $ref`r`nScreenshot: $shot`r`n---`r`n$body`r`n"
+               "`r`nFrom: $from`r`nReference: $ref`r`nScreenshot: $shot`r`n---`r`n$body`r`n"
     [IO.File]::WriteAllText($tmp, $content, $Utf8NoBom)
     Move-Item -LiteralPath $tmp -Destination $final -Force
     return $ref
@@ -1036,7 +1054,8 @@ function New-OtherRow {
 }
 
 function Update-Home {
-    $script:Overall = Get-Overall $script:S
+    $ageDays = Get-StatusAgeDays
+    $script:Overall = Get-Overall $script:S $ageDays
     (G 'TxtHeadline').Text = Get-Headline $script:S $script:Overall
     $level = switch ($script:Overall) { 'alert' { 'alert' } 'warn' { 'warn' } 'ok' { 'ok' } default { 'info' } }
     $hs = Get-Style $level
@@ -1059,9 +1078,8 @@ function Update-Home {
     $info = ''
     if ($items.Count -eq 0) {
         $info = 'Your checks will show here soon after this PC is next online. If this message is still here tomorrow, please tell John.'
-    } elseif (Test-Path -LiteralPath $StatusFile) {
-        $days = [int][Math]::Floor(((Get-Date) - (Get-Item -LiteralPath $StatusFile).LastWriteTime).TotalDays)
-        if ($days -ge 3) { $info = "These checks are $days days old. They update by themselves when this PC is online. If they stay old, please tell John." }
+    } elseif ($ageDays -ge $StaleDays) {
+        $info = "These checks are $ageDays days old, so they may not be right any more. They update by themselves when this PC is online. If they are still old in an hour, please tell John."
     }
     (G 'TxtInfo').Text = $info
     (G 'TxtInfo').Visibility = if ($info) { 'Visible' } else { 'Collapsed' }
@@ -1547,7 +1565,9 @@ function Test-NewVersion {
 function Restart-Tray {
     Write-Log 'A newer BackedTray.ps1 was found. Starting it.'
     $script:Ni.Visible = $false
+    # Let go of the name completely, so the new copy does not think one is still running.
     try { $mutex.ReleaseMutex() } catch { }
+    try { $mutex.Dispose() } catch { }
     Start-Process -FilePath $PsExe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Sta', '-WindowStyle', 'Hidden', '-File', ('"' + $PSCommandPath + '"'))
     $app.Shutdown()
 }
@@ -1558,6 +1578,7 @@ $timer.Interval = [TimeSpan]::FromSeconds(60)
 $timer.Add_Tick({
     try {
         if (Load-Status) { Build-Menu }
+        elseif ((Get-Overall $script:S (Get-StatusAgeDays)) -ne $script:Overall) { Update-Home }     # the checks have gone out of date
         Update-TrayIcon
         Show-News
         if ($script:Panel -eq 'requests' -and $Win.IsVisible) { Update-Requests }

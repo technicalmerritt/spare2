@@ -270,10 +270,11 @@ function Create-Syncro-Ticket {
 function Create-Syncro-Ticket-Comment {
     param($TicketIdOrNumber, $Subject, $Body, $Hidden, $DoNotEmail)
     Log "COMMENT|$TicketIdOrNumber|$Subject|$Hidden|$DoNotEmail"
+    if ($Body -match 'COMMENTFAIL') { throw 'simulated comment failure' }
 }
 function Stop-Service { param($Name, [switch]$Force, $ErrorAction) Log "SVCSTOP|$Name"; if ($env:BT_SVCFAIL) { throw 'simulated service failure' } }
 function Start-Service { param($Name, $ErrorAction) Log "SVCSTART|$Name" }
-function icacls.exe { if ($args -contains '/remove:g') { Log ('ICACLS|' + ($args -join ' ')) } }
+function icacls.exe { Log ('ICACLS|' + ($args -join ' ')) }
 
 # ---- the 15 platform variables, from the environment for this test run
 $RemoteTools = $env:BT_REMOTE;  $Backup = $env:BT_BACKUP;   $LastUpdate = $env:BT_UPDATE
@@ -554,6 +555,53 @@ $h = Read-Status
 Check 'run08 printer: a failed fix says so and still tries to start the service' ((Get-Val $h 'fixes' 'printer') -match '\|fail\|' -and ((Get-Content $pf.Log) -contains 'SVCSTART|Spooler'))
 $StatusFile = Join-Path $ok.Data 'status.ini'
 Check 'run08: no printer fix runs unless asked' (-not ((Get-Content $ok.Log -ErrorAction SilentlyContinue) | Where-Object { $_ -match '^SVC' }) -and (Get-Val (Read-Status) 'fixes' 'printer') -eq '')
+
+# --- hardening: request limits, empty files, folder links, ownership, stale checks
+$lim = Invoke-Script08 -Name 'limits' -Vars $healthyVars -Setup {
+    param($data)
+    $req = Join-Path $data 'requests'
+    for ($i = 1; $i -le 13; $i++) {
+        $f = Join-Path $req ('help-20261215-1000{0:d2}-{0:d6}.txt' -f $i)
+        [IO.File]::WriteAllText($f, "Urgent: no`r`nUrgency: It can wait`r`n---`r`nRequest number $i`r`n", $Utf8NoBom)
+        (Get-Item $f).LastWriteTime = (Get-Date).AddMinutes(-60 + $i)
+    }
+}
+$llog = Get-Content $lim.Log
+Check 'run08 limits: at most 10 tickets in one run' (@($llog | Where-Object { $_ -like 'TICKET|*' }).Count -eq 10) ($llog -join ' ; ')
+Check 'run08 limits: the rest wait for the next run, oldest handled first' ((@(Get-ChildItem (Join-Path $lim.Data 'requests') -Filter '*.txt' -File)).Count -eq 3 -and $lim.Output -match '3 more request\(s\) are waiting' -and @($llog | Where-Object { $_ -like 'TICKET|*Request number 1|*' }).Count -eq 1)
+Check 'run08 limits: the count in the output is tickets really made' ($lim.Output -match '10 request\(s\) turned into tickets')
+
+$odd = Invoke-Script08 -Name 'odd' -Vars $healthyVars -Setup {
+    param($data)
+    $req = Join-Path $data 'requests'
+    [IO.File]::WriteAllText((Join-Path $req 'help-20261215-110000-empty0.txt'), '', $Utf8NoBom)
+    [IO.File]::WriteAllText((Join-Path $req 'help-20261215-110100-huge00.txt'), ("---`r`n" + ('x' * 70000)), $Utf8NoBom)
+    [IO.File]::WriteAllText((Join-Path $req 'help-20261215-110200-cfail0.txt'), "Urgent: no`r`n---`r`nCOMMENTFAIL my screen is odd`r`n", $Utf8NoBom)
+    # a folder link planted in requests\, pointing at a folder outside it
+    $target = Join-Path (Split-Path $data -Parent) 'elsewhere'
+    New-Item -ItemType Directory -Path $target -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $target 'precious.txt'), 'keep me', $Utf8NoBom)
+    try { New-Item -ItemType SymbolicLink -Path (Join-Path $req 'planted') -Target $target -ErrorAction Stop | Out-Null } catch { }
+}
+$olog = Get-Content $odd.Log
+$oreq = Join-Path $odd.Data 'requests'
+Check 'run08 odd: empty and over-size request files make no ticket and are set aside' (@($olog | Where-Object { $_ -like 'TICKET|*' }).Count -eq 1 -and (@(Get-ChildItem $oreq -Filter '*.txt' -File)).Count -eq 0)
+Check 'run08 odd: a ticket whose details failed is kept, and John gets an alert' ((Get-Val (& { $StatusFile = Join-Path $odd.Data 'status.ini'; Read-Status }) 'history' 'h1') -match '\|4321\|' -and @($olog | Where-Object { $_ -like 'ALERT|backed_help_request|*ticket 4321 was created*' }).Count -eq 1) ($olog -join ' ; ')
+$elsewhere = Join-Path $odd.Dir 'elsewhere'
+Check 'run08 odd: a planted folder link is removed, and what it pointed to is untouched' (-not (Test-Path (Join-Path $oreq 'planted')) -and (Test-Path (Join-Path $elsewhere 'precious.txt')))
+Check 'run08 hardening: folders are given to the system account' (@($olog | Where-Object { $_ -like 'ICACLS|*/setowner*S-1-5-18*' }).Count -ge 3)
+Check 'run08 hardening: users may add request files but not folders, and /T is never used' (@($olog | Where-Object { $_ -like 'ICACLS|*requests /grant*S-1-5-32-545:(WD)*' }).Count -eq 1 -and @($olog | Where-Object { $_ -like 'ICACLS|*(OI)(IO)(M)*' }).Count -eq 1 -and @($olog | Where-Object { $_ -match ' /T( |$)' }).Count -eq 0 -and @($olog | Where-Object { $_ -like 'ICACLS|*(CI)(M)*' }).Count -eq 0) ($olog -join ' ; ')
+
+$StatusFile = Join-Path $ok.Data 'status.ini'
+$fresh = Read-Status
+Check 'stale: fresh checks keep their own result' ((Get-Overall $fresh (Get-StatusAgeDays)) -eq (Get-Overall $fresh))
+(Get-Item $StatusFile).LastWriteTime = (Get-Date).AddDays(-5)
+Check 'stale: status file age is counted in whole days' ((Get-StatusAgeDays) -eq 5)
+Check 'stale: old checks never say All good' ((Get-Overall $fresh (Get-StatusAgeDays)) -eq 'stale' -and (Get-Headline $fresh 'stale') -eq 'Checks are out of date')
+Check 'stale: tray tip fits and says out of date' ((Get-TrayTip 'stale') -match 'out of date' -and (Get-TrayTip 'stale').Length -le 63)
+(Get-Item $StatusFile).LastWriteTime = Get-Date
+Check 'request: says who sent it and from which PC' ($body -match '(?m)^From: ')
+Check 'tray: the single-instance name is let go before a restart' ($trayText -match '\$mutex\.Dispose\(\)')
 
 # --- tray: the running-now state
 Check 'tray: busy state reads Running now and ranks with OK' ((Get-Style 'busy').Word -eq 'Running now' -and (Get-Style 'busy').Rank -eq 0)

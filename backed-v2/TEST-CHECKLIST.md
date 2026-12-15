@@ -7,7 +7,7 @@
 - Record each result as pass, fail or not run.
 
 ## Already done (Linux, PowerShell 7)
-`tests/logic-tests.ps1`: 258 passed, 0 failed. This covers the status reader, request files, the
+`tests/logic-tests.ps1`: 272 passed, 0 failed. This covers the status reader, request files, the
 waiting list, the screenshot file naming, plain-text conversion, link checks, the tray's layout
 names, ASCII-only files, script 08 run with stubs, and script 13 parsing and being read-only. It
 does not cover anything below.
@@ -77,6 +77,21 @@ does not cover anything below.
 | 4.10 | "Add Backed Up" on the Backups row | Asks first. "Yes" sends "Please add Backed Up to this PC." once; a second click says you have already asked | |
 | 4.10a | "Add a device" | Same: asks first, sends once | |
 | 4.11 | Start-menu "Get help" while the tray runs | Help window opens; closing it leaves the tray running | |
+
+## 4a. Folder permissions and limits (new 15 Dec, changed since the last Windows test)
+These permission commands have never run on Windows. Do 4a.1 first: if it fails, members cannot send requests.
+
+| # | Step | Expected | Result |
+|---|---|---|---|
+| 4a.1 | After the new script 08 has run once, sign in as a standard (non-admin) user and send a help request with a picture | It sends. The `.txt` and `.png` appear in `requests\`, then move to `sent\` on the next run | |
+| 4a.2 | As that user, try to make a new folder inside `requests\` | Refused | |
+| 4a.3 | As that user, try to change `status.ini` or `BackedTray.ps1`, and try to open `requests\sent` | All refused | |
+| 4a.4 | As admin: `icacls C:\ProgramData\TechnicalMerritt\Backed` and `...\Backed\requests` | Owner is SYSTEM (`dir /q`). Users have read on Backed; on requests they have "write data" on the folder and Modify on files only | |
+| 4a.5 | "Fix my printer" as the standard user | Still works (the `.fix` file can be written) | |
+| 4a.6 | Request file | Now also has a `From: user on PC-NAME` line | |
+| 4a.7 | Stop the cloned script 08 for 3 days (or set status.ini's date back with PowerShell as admin) | Headline changes from "All good" to "Checks are out of date", blue dot on the icon, and a line saying how old they are | |
+| 4a.8 | Drop 12 small request files in at once | 10 tickets on the first run, 2 on the next | |
+| 4a.9 | On a Windows 10 PC and a Windows 11 PC | The Windows line is right on each without relying on the "Win11 ready" field | |
 
 ## 5. Script 13 (technician checks, run from Syncro on the test PC)
 | # | Step | Expected | Result |

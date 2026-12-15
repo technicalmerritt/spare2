@@ -143,15 +143,40 @@ $IconB64 = @(
     '290PQYRn7nWJ0Nw2Gp8WEfxOKcBYJ/H3QDrcARyP8H3cA1oFnVrw64KTT6yIPXCxKPAo0A0I7pVYNJcs0fkSmSrQ0kJI4AAAAASUVORK5CYII='
 ) -join ''
 
+# v2 hardening: C:\ProgramData lets any user create folders, so someone (or something running
+# as them) could have made these folders first, or planted a link that points somewhere else.
+# A link is removed (only the link, never what it points to) and a real folder is made.
+function Remove-FolderLink([string]$Path) {
+    try {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            [IO.Directory]::Delete($Path, $false)
+            Write-Output "Removed a folder link at $Path."
+        }
+    } catch { }
+}
+$TmDir = Split-Path -Parent $DataDir
+foreach ($d in @($TmDir, $DataDir, $RequestDir, $SentDir)) { Remove-FolderLink $d }
 foreach ($d in @($DataDir, $RequestDir, $SentDir, $InstallDir)) {
     if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
 }
+# Links a user may have put inside requests\ (it is the one folder they can write to).
+Get-ChildItem -LiteralPath $RequestDir -Directory -Force -ErrorAction SilentlyContinue |
+    Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint } |
+    ForEach-Object { try { [IO.Directory]::Delete($_.FullName, $false) } catch { } }
+# The folders belong to the system, whoever made them first (an owner can rewrite permissions).
+& icacls.exe $TmDir /setowner '*S-1-5-18' /C /Q 2>$null | Out-Null
+& icacls.exe $DataDir /setowner '*S-1-5-18' /C /Q 2>$null | Out-Null
+& icacls.exe $RequestDir /setowner '*S-1-5-18' /C /Q 2>$null | Out-Null
 # v2: members can read this folder but not change the status or the tray script
 & icacls.exe $DataDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /C /Q 2>$null | Out-Null
-# Signed-in users may drop requests in, but not change anything else
-& icacls.exe $RequestDir /grant '*S-1-5-32-545:(OI)(CI)(M)' /T /C /Q 2>$null | Out-Null
+# Signed-in users may drop request FILES in, and nothing else: they cannot make folders or
+# links in requests\. Never applied with /T, so a planted link is never followed.
+& icacls.exe $RequestDir /remove:g '*S-1-5-32-545' /C /Q 2>$null | Out-Null
+& icacls.exe $RequestDir /grant '*S-1-5-32-545:(WD)' /C /Q 2>$null | Out-Null
+& icacls.exe $RequestDir /grant '*S-1-5-32-545:(OI)(IO)(M)' /C /Q 2>$null | Out-Null
+& icacls.exe $SentDir /setowner '*S-1-5-18' /C /Q 2>$null | Out-Null
 & icacls.exe $SentDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /C /Q 2>$null | Out-Null
-# v2: the recursive grant above also reached sent\, so take Users back out of it
 & icacls.exe $SentDir /remove:g '*S-1-5-32-545' /C /Q 2>$null | Out-Null
 
 # v2: write the logo icon next to the tray script (only when it is missing or different)
@@ -350,10 +375,24 @@ if (Test-Path $TrayScript) {
 }
 
 # ---- 2. Help requests from the tray -> Syncro tickets --------------------------------
-$requests = @(Get-ChildItem -Path $RequestDir -Filter '*.txt' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime)
+# v2: limits, so a fault (or something misusing the folder) cannot flood the help desk. At most
+# $MaxRequestsPerRun tickets a run; the rest wait for the next run. Over-size files are not read.
+$MaxRequestsPerRun = 10
+$MaxRequestBytes   = 64KB
+$MaxShotBytes      = 25MB
+$waiting = @(Get-ChildItem -Path $RequestDir -Filter '*.txt' -File -ErrorAction SilentlyContinue |
+    Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Sort-Object LastWriteTime)
+$requests = @($waiting | Select-Object -First $MaxRequestsPerRun)
+if ($waiting.Count -gt $requests.Count) { Write-Output ("{0} more request(s) are waiting for the next run." -f ($waiting.Count - $requests.Count)) }
+$ticketsMade = 0
 foreach ($r in $requests) {
-    $body = Get-Content -Path $r.FullName -Raw -Encoding UTF8
-    if (-not $body) { continue }
+    $body = ''
+    if ($r.Length -le $MaxRequestBytes) { $body = Get-Content -LiteralPath $r.FullName -Raw -Encoding UTF8 }
+    if (-not $body -or -not $body.Trim()) {
+        # Empty or over-size: not a real request. Set it aside so it does not sit here for ever.
+        Move-Item -LiteralPath $r.FullName -Destination $SentDir -Force -ErrorAction SilentlyContinue
+        continue
+    }
     $isScam   = $r.Name -like 'scam-*'
     $isUrgent = $body -match '(?m)^Urgent: yes'
 
@@ -369,7 +408,12 @@ foreach ($r in $requests) {
                else               { "Backed help: $summary" }
 
     $png = [IO.Path]::ChangeExtension($r.FullName, '.png')
-    $hasShot = Test-Path $png
+    $hasShot = $false
+    if (Test-Path -LiteralPath $png -PathType Leaf) {
+        $pngItem = Get-Item -LiteralPath $png -Force
+        if ($pngItem.Length -le $MaxShotBytes -and -not ($pngItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $hasShot = $true }
+        else { Remove-Item -LiteralPath $png -Force -ErrorAction SilentlyContinue }
+    }
     $comment = $body
     if ($hasShot) { $comment += "`n`n(Screenshot attached to this computer's record in Syncro: Attachments.)" }
 
@@ -378,23 +422,30 @@ foreach ($r in $requests) {
         $t = Create-Syncro-Ticket -Subject $subject -IssueType $IssueType -Status 'New'
         $ticketId = $t.ticket.id
         $ticketNumber = [string]$t.ticket.number
-        if ($ticketId) {
-            Create-Syncro-Ticket-Comment -TicketIdOrNumber $ticketId -Subject 'Initial Issue' -Body $comment -Hidden 'false' -DoNotEmail 'true' | Out-Null
-        }
     } catch {
         $ticketNumber = ''
     }
-    if (-not $ticketNumber) {
+    # v2: the comment has its own try, so a ticket that was made is never counted as lost
+    $commentOk = $false
+    if ($ticketNumber -and $ticketId) {
+        try {
+            Create-Syncro-Ticket-Comment -TicketIdOrNumber $ticketId -Subject 'Initial Issue' -Body $comment -Hidden 'false' -DoNotEmail 'true' | Out-Null
+            $commentOk = $true
+        } catch { }
+    }
+    if ($ticketNumber) { $ticketsMade++ }
+    if (-not $ticketNumber -or -not $commentOk) {
         # Fallback so nothing is ever lost: an alert you'll still see
         $cat = if ($isScam) { 'backed_scam_report' } else { 'backed_help_request' }
-        Rmm-Alert -Category $cat -Body "$subject (ticket could not be created)`n`n$body"
+        $why = if ($ticketNumber) { "ticket $ticketNumber was created, but its details could not be added" } else { 'ticket could not be created' }
+        Rmm-Alert -Category $cat -Body "$subject ($why)`n`n$body"
     }
 
     if ($hasShot) {
         try { Upload-File -FilePath $png } catch { }
         Move-Item $png $SentDir -Force -ErrorAction SilentlyContinue
     }
-    Move-Item $r.FullName $SentDir -Force -ErrorAction SilentlyContinue
+    Move-Item -LiteralPath $r.FullName -Destination $SentDir -Force -ErrorAction SilentlyContinue
 
     # History line for the tray's "My requests": when|kind|ticket|summary
     $kind = if ($isScam) { 'scam' } else { 'help' }
@@ -504,9 +555,15 @@ try {
 } catch { }
 
 # Windows 10 / 11
+# v2: read from this PC first (build 22000 and up is Windows 11), so the line is right even when
+# the asset field is empty or worded differently. The field is the fallback.
 $w11 = Clean $Win11
-if ($w11 -match 'Already on Windows 11') { Add-Check 'ok' 'Windows' 'Windows 11, still supported' }
-elseif ($w11)                            { Add-Check 'warn' 'Windows' 'Windows 10 is no longer supported. Have a chat with John about upgrading.' }
+$winBuild = 0
+try { $winBuild = [int](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop).CurrentBuildNumber } catch { $winBuild = 0 }
+if ($winBuild -ge 22000)                     { Add-Check 'ok' 'Windows' 'Windows 11, still supported' }
+elseif ($winBuild -ge 10240)                 { Add-Check 'warn' 'Windows' 'Windows 10 is no longer supported. Have a chat with John about upgrading.' }
+elseif ($w11 -match 'Already on Windows 11') { Add-Check 'ok' 'Windows' 'Windows 11, still supported' }
+elseif ($w11)                                { Add-Check 'warn' 'Windows' 'Windows 10 is no longer supported. Have a chat with John about upgrading.' }
 
 # Hard drive: health, wear and heat in one line
 $dh = Clean $DriveHealth
@@ -620,7 +677,7 @@ $nId = ''; $nTitle = ''; $nText = ''
 if ($rs -and $rs.nudgeId -and $rs.nudgeText) {
     # only while the computer still hasn't restarted since the reminder was set
     try { $stillDue = ([datetime]::Parse($rs.nudgeAt) -gt (Get-CimInstance Win32_OperatingSystem).LastBootUpTime) } catch { $stillDue = $true }
-    if ($stillDue) { $nId = $rs.nudgeId; $nTitle = $rs.nudgeTitle; $nText = Clean $rs.nudgeText }
+    if ($stillDue) { $nId = Clean $rs.nudgeId; $nTitle = Clean $rs.nudgeTitle; $nText = Clean $rs.nudgeText }
 }
 $lines += "id=$nId"
 $lines += 'kind=restart'
@@ -667,4 +724,4 @@ Get-ChildItem $SentDir -File -ErrorAction SilentlyContinue |
     Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-60) } |
     Remove-Item -Force -ErrorAction SilentlyContinue
 
-Write-Output ("Tray status: {0}, {1} checks, {2} request(s) turned into tickets." -f $overall, $checks.Count, $requests.Count)
+Write-Output ("Tray status: {0}, {1} checks, {2} request(s) turned into tickets." -f $overall, $checks.Count, $ticketsMade)
